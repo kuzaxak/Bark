@@ -321,8 +321,14 @@ typedef void (*BarcTabCallback)(void* context, uint64_t observation,
                                int32_t error, uint32_t flags);
 
 // Pawl is opt-in per model-bound page. focus=0 cancels the previous capability.
-// Strings/view are borrowed only during this UI-thread callback.
-enum BarcVaultFieldKind { BARC_VAULT_PASSWORD = 0, BARC_VAULT_ONE_TIME_CODE = 1 };
+// Strings/view are borrowed only during this UI-thread callback. Kinds are
+// appended without a new version; an app ignores a kind it does not know.
+// A sign-in form's username field whose form has a visible password field is
+// reported as BARC_VAULT_PASSWORD, and its fill writes both fields.
+// BARC_VAULT_USERNAME is a username-only step; its fill takes an empty secret.
+enum BarcVaultFieldKind {
+  BARC_VAULT_PASSWORD = 0, BARC_VAULT_ONE_TIME_CODE = 1, BARC_VAULT_USERNAME = 2
+};
 typedef void (*BarcVaultCallback)(void* context, uint64_t observation,
     uint64_t focus, const char* origin, int32_t kind, void* native_view,
     double x, double y, double width, double height);

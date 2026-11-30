@@ -71,6 +71,8 @@
 #include "chrome/common/chrome_render_frame.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "components/zoom/zoom_controller.h"
 #include "content/public/browser/page_navigator.h"
 #include "content/public/browser/navigation_discard_reason.h"
 #include "base/compiler_specific.h"
@@ -215,9 +217,31 @@ base::CallbackListSubscription PreservePeekDataAcrossDiscard(
         }
       }, key));
 }
+PeekZoom::PeekZoom(tabs::TabInterface* tab)
+    : content::WebContentsObserver(tab->GetContents()),
+      discard_(tab->RegisterWillDiscardContents(base::BindRepeating(
+          [](PeekZoom* zoom, tabs::TabInterface*, content::WebContents*,
+             content::WebContents* contents) {
+            zoom->Observe(contents);
+            zoom->Isolate();
+          },
+          base::Unretained(this)))) {
+  Isolate();
+}
+PeekZoom::~PeekZoom() = default;
+void PeekZoom::Isolate() {
+  if (auto* controller = zoom::ZoomController::FromWebContents(web_contents()))
+    controller->SetZoomMode(zoom::ZoomController::ZOOM_MODE_ISOLATED);
+}
+void PeekZoom::DidFinishNavigation(content::NavigationHandle* navigation) {
+  if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted() &&
+      !navigation->IsSameDocument())
+    Isolate();
+}
 PeekRole::PeekRole(tabs::TabInterface* tab, tabs::TabInterface* source)
     : source(source->GetWeakPtr()),
-      discard(PreservePeekDataAcrossDiscard(tab, &kPeekRoleKey)) {}
+      discard(PreservePeekDataAcrossDiscard(tab, &kPeekRoleKey)),
+      zoom(tab) {}
 PeekRole::~PeekRole() = default;
 PeekSource::PeekSource(tabs::TabInterface* source, tabs::TabInterface* peek)
     : peek(peek->GetWeakPtr()),
@@ -227,6 +251,22 @@ void ResetPeekConsent(base::SupportsUserData::Data* data, const void* key) {
   if (key == &kPeekRoleKey) static_cast<PeekRole*>(data)->close_committed = false;
   if (key == &kPeekSourceKey) static_cast<PeekSource*>(data)->close_committed = false;
 }
+namespace {
+// Leaving isolated mode, ZoomController stores the page's own level for a site
+// that has none.
+void ShareSiteZoom(content::WebContents* contents) {
+  auto* controller = zoom::ZoomController::FromWebContents(contents);
+  if (!controller) return;
+  if (controller->zoom_mode() == zoom::ZoomController::ZOOM_MODE_ISOLATED) {
+    auto* frame = contents->GetPrimaryMainFrame();
+    auto* map = content::HostZoomMap::Get(frame->GetSiteInstance());
+    const GURL url = content::HostZoomMap::GetURLForRenderFrameHost(frame->GetGlobalId());
+    map->SetTemporaryZoomLevel(frame->GetGlobalId(), map->GetZoomLevelForHostAndScheme(
+        url.GetScheme(), net::GetHostOrSpecFromURL(url)));
+  }
+  controller->SetZoomMode(zoom::ZoomController::ZOOM_MODE_DEFAULT);
+}
+}  // namespace
 PeekRole* PeekRoleFor(tabs::TabInterface* tab) {
   return tab ? static_cast<PeekRole*>(tab->GetContents()->GetUserData(&kPeekRoleKey)) : nullptr;
 }
@@ -239,6 +279,7 @@ void ClearPeekRole(tabs::TabInterface* tab) {
       source->GetContents()->RemoveUserData(&kPeekSourceKey);
   }
   tab->GetContents()->RemoveUserData(&kPeekRoleKey);
+  ShareSiteZoom(tab->GetContents());
   barc::BrowserDiscoveryChanged();
 }
 GURL URL(const char* value) {

@@ -24,6 +24,18 @@ Zoom shortcuts show the current percentage on the focused page, including in spl
 - The space bar at the bottom of the sidebar shows which space is current, as in Arc: that space's icon or emoji is at full strength and the others are faded and grey, hovering one brings it part way back, and a swipe between spaces cross-fades them
 - The sidebar button beside the window's traffic lights sits a little more than one light's gap past them, as in Arc. On macOS 26, whose lights are larger and further apart, it no longer touches the green button. On macOS 15 it stays where it was in the sidebar, and the hidden sidebar's floating panel now puts it there too instead of 8 points further right
 
+## 2.1.0
+
+Passwords are offered at the login field, one account choice carries through the whole sign-in, and zooming a Peek leaves the page beneath it alone.
+
+### Added
+
+- Clicking or tabbing into a sign-in's username field offers your Pawl accounts. On a sign-in that asks for the username first, picking an account fills the username, and the password and one-time code steps that follow fill from the same account without asking again. In a username field that the page focused for you, press the Down arrow while it is empty
+
+### Fixed
+
+- Zooming a Peek no longer zooms a page of the same site beneath it. A Peek opens at the site's zoom, keeps its own changes to itself, and takes the site's zoom again when you open it as a tab
+
 ## 2.0.2
 
 Page commands and Zoom In work in Peek, and a two-step sign-in asks for the account once.

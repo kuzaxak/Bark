@@ -11366,6 +11366,7 @@ std::unique_ptr<net::test_server::HttpResponse> VaultForm(
     const net::test_server::HttpRequest& request) {
   if (request.relative_url != "/vault-form" &&
       request.relative_url != "/vault-otp-forms" &&
+      request.relative_url != "/vault-username-forms" &&
       request.relative_url != "/vault-github-login" &&
       request.relative_url != "/vault-github-otp") {
     return nullptr;
@@ -11375,6 +11376,25 @@ std::unique_ptr<net::test_server::HttpResponse> VaultForm(
   if (request.relative_url == "/vault-github-login") {
     response->set_content("<form><input id=username autocomplete=username>"
         "<input id=password type=password autocomplete=current-password></form>");
+    return response;
+  }
+  if (request.relative_url == "/vault-username-forms") {
+    response->set_content(R"HTML(
+      <form role=search><input id=search type=search name=q aria-label=Search></form>
+      <form id=signup><input id=new_user name=new_user autocomplete=username>
+        <input id=new_password type=password name=new_password autocomplete=new-password></form>
+      <form id=contact><input id=contact_name name=name autocomplete=name>
+        <input id=contact_email type=email name=email autocomplete=email>
+        <textarea id=message name=message></textarea></form>
+      <form id=step><input id=identifier type=email name=identifier
+        autocomplete="username webauthn"></form>
+      <button id=before_account>Back</button>
+      <form id=hidden_step><input id=account name=account autocomplete=username>
+        <input id=hidden_password type=password name=hiddenPassword tabindex=-1
+          aria-hidden=true style="display:none"></form>
+      <form id=typed_step><input id=typed_user name=typed_user autocomplete=username
+        value=typed-user></form>
+    )HTML");
     return response;
   }
   if (request.relative_url == "/vault-github-otp") {
@@ -11755,6 +11775,122 @@ IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest, VaultFocusedPasswordAndOtpUseTypedFi
   content::SimulateMouseClickOrTapElementWithId(contents, "p");
   content::RunAllTasksUntilIdle();
   EXPECT_EQ(0, barc_tab_vault_focus_is_current(events.observation, password));
+}
+
+IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest,
+                       VaultSignInUsernameNeedsAGestureAndFillsOnlyItsStep) {
+  MountSelectedHostPage(browser());
+  browser()->GetWindow()->Show();
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(&VaultForm));
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL url = embedded_test_server()->GetURL("/vault-username-forms");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+  auto* contents = browser()->tab_strip_model()->GetActiveWebContents();
+  const int32_t window = browser()->GetSessionID().id();
+  VaultFocusEvents events;
+  events.observation = barc_tab_observe(window, barc_window_tab_at(window, 0),
+                                       VaultFocusEvents::Tab, &events);
+  ASSERT_NE(0u, events.observation);
+  base::ScopedClosureRunner stop(
+      base::BindOnce([](uint64_t token) { barc_tab_unobserve(token); },
+                     events.observation));
+  ASSERT_EQ(1, barc_tab_observe_vault(events.observation, VaultFocusEvents::Focus));
+  contents->Focus();
+  ASSERT_TRUE(content::ExecJs(contents, R"JS(
+    window.seen = [];
+    window.arrows = [];
+    for (const field of document.querySelectorAll('input'))
+      for (const type of ['input', 'change'])
+        field.addEventListener(type, () => seen.push(field.id + ':' + type));
+    document.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown') arrows.push(event.target.id);
+    }, true);
+  )JS"));
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "identifier");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_USERNAME), events.kind);
+  EXPECT_EQ(url::Origin::Create(url).Serialize(), events.origin);
+  ASSERT_EQ(1, barc_tab_cancel_vault_focus(events.observation, events.focus));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus == 0; }));
+
+  for (const char* id : {"search", "new_user", "contact_email"}) {
+    SCOPED_TRACE(id);
+    content::SimulateMouseClickOrTapElementWithId(contents, id);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(contents, "document.activeElement.id") == id;
+    }));
+    PressVaultSuggestionArrow(contents);
+    content::RunAllTasksUntilIdle();
+    EXPECT_EQ(0u, events.focus);
+  }
+
+  ASSERT_TRUE(content::ExecJs(contents, "identifier.focus()"));
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(0u, events.focus);
+
+  PressVaultSuggestionArrow(contents);
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_USERNAME), events.kind);
+  const uint64_t refused = events.focus;
+  EXPECT_EQ(0, barc_tab_fill_vault(events.observation, refused, "synthetic-user",
+                                   "synthetic-password"));
+  EXPECT_EQ(0, barc_tab_vault_focus_is_current(events.observation, refused));
+  PressVaultSuggestionArrow(contents);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return events.focus != 0 && events.focus != refused; }));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_USERNAME), events.kind);
+  const uint64_t identifier = events.focus;
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, identifier, "synthetic-user", ""));
+  EXPECT_EQ(0, barc_tab_fill_vault(events.observation, identifier, "replayed", ""));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(contents, "identifier.value") == "synthetic-user";
+  }));
+  EXPECT_EQ("identifier:change,identifier:input",
+            content::EvalJs(contents, "[...seen].sort().join()"));
+
+  // Username-only sign-in steps can carry a hidden password input.
+  ASSERT_TRUE(content::ExecJs(contents, "before_account.focus()"));
+  content::SimulateKeyPress(contents, ui::DomKey::TAB, ui::DomCode::TAB,
+                            ui::VKEY_TAB, false, false, false, false);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return events.focus != 0 && events.focus != identifier; }));
+  EXPECT_EQ("account", content::EvalJs(contents, "document.activeElement.id"));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_USERNAME), events.kind);
+  const uint64_t account = events.focus;
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, account, "synthetic-user", ""));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(contents, "account.value") == "synthetic-user";
+  }));
+  EXPECT_EQ("", content::EvalJs(contents, "hidden_password.value"));
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "typed_user");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return events.focus != 0 && events.focus != account; }));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_USERNAME), events.kind);
+  ASSERT_EQ(1, barc_tab_cancel_vault_focus(events.observation, events.focus));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus == 0; }));
+  PressVaultSuggestionArrow(contents);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(contents, "arrows.join()") ==
+           "search,new_user,contact_email,typed_user";
+  }));
+  EXPECT_EQ(0u, events.focus);
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/vault-form")));
+  contents->Focus();
+  content::SimulateMouseClickOrTapElementWithId(contents, "u");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return events.focus != 0 && events.focus != account; }));
+  EXPECT_EQ(static_cast<int>(BARC_VAULT_PASSWORD), events.kind);
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "synthetic-user",
+                                   "synthetic-password"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(contents, "u.value+':'+p.value") ==
+           "synthetic-user:synthetic-password";
+  }));
+  EXPECT_EQ("", content::EvalJs(contents, "otp.value"));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest,

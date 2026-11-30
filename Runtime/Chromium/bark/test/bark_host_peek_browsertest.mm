@@ -20,14 +20,17 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/zoom/zoom_controller.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/host_zoom_map.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/hit_test_region_observer.h"
+#include "net/dns/mock_host_resolver.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/base/base_window.h"
 #include "ui/base/test/ui_controls.h"
@@ -206,6 +209,34 @@ class BarkHostPeekBrowserTest : public InProcessBrowserTest {
           EXPECT_NE(0u, test->peek_observation_);
           return test->peek_observation_ != 0;
         }, this);
+  }
+
+  void OpenPeekFromSource() {
+    RequestFromMenu(source_);
+    ASSERT_EQ(1, source_request_.count);
+    ASSERT_EQ(1, CreatePeek());
+    ASSERT_TRUE(content::WaitForLoadStop(Contents(peek_)));
+    ASSERT_NE(nil, Mount(peek_));
+    ASSERT_EQ(1, barc_tab_select(window_, peek_));
+  }
+
+  void Promote() {
+    ASSERT_EQ(1, barc_tab_transfer_with_admission(window_, peek_, window_,
+        [](void*, int32_t, int32_t) -> int { return 1; }, nullptr));
+    ASSERT_FALSE(Discover(peek_).flags & BARC_DISCOVERY_TAB_PEEK);
+  }
+
+  int ShownZoomPercent(int32_t tab) {
+    return barc_tab_execute_command(window_, tab, BARC_PAGE_ZOOM_PERCENT);
+  }
+
+  int ZoomPercent(int32_t tab) {
+    return zoom::ZoomController::FromWebContents(Contents(tab))->GetZoomPercent();
+  }
+
+  bool SiteHasZoom(const GURL& url) {
+    return content::HostZoomMap::GetForWebContents(Contents(source_))
+        ->HasZoomLevel(url.GetScheme(), url.GetHost());
   }
 
   BarcDiscoveryTab Discover(int32_t tab) {
@@ -450,4 +481,95 @@ IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest, AudioPausesOnlyForHiddenPeek) {
     return source->GetVisibility() == content::Visibility::HIDDEN;
   }));
   EXPECT_EQ(false, content::EvalJs(source, "peekAudio.paused"));
+}
+
+IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
+                       PeekZoomLeavesTheSameSitePageBeneath) {
+  ASSERT_NO_FATAL_FAILURE(OpenSource());
+  ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
+  ASSERT_EQ(SourceURL().GetHost(), Contents(peek_)->GetLastCommittedURL().GetHost());
+  ASSERT_EQ(100, ShownZoomPercent(peek_));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), 100);
+  EXPECT_EQ(ZoomPercent(peek_), ShownZoomPercent(peek_));
+  EXPECT_EQ(100, ZoomPercent(source_));
+  EXPECT_FALSE(SiteHasZoom(SourceURL()));
+
+  ASSERT_EQ(1, barc_tab_close_selecting(peek_observation_, source_));
+  EXPECT_FALSE(Contents(peek_));
+  EXPECT_EQ(100, ShownZoomPercent(source_));
+  EXPECT_FALSE(SiteHasZoom(SourceURL()));
+}
+
+IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
+                       PeekZoomStaysIsolatedAcrossSiteNavigations) {
+  host_resolver()->AddRule("*", "127.0.0.1");
+  ASSERT_NO_FATAL_FAILURE(OpenSource());
+  ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
+  const GURL other = embedded_test_server()->GetURL("peek-zoom.test", "/title1.html");
+  ASSERT_TRUE(content::NavigateToURL(Contents(peek_), other));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), 100);
+  EXPECT_FALSE(SiteHasZoom(other));
+
+  ASSERT_TRUE(content::NavigateToURL(Contents(peek_), SourceURL()));
+  EXPECT_EQ(100, ShownZoomPercent(peek_));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), 100);
+  EXPECT_EQ(100, ZoomPercent(source_));
+  EXPECT_FALSE(SiteHasZoom(SourceURL()));
+}
+
+IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
+                       PromotedPeekReturnsToTheSharedSiteZoom) {
+  ASSERT_NO_FATAL_FAILURE(OpenSource());
+  ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  ASSERT_GT(ShownZoomPercent(peek_), 100);
+  ASSERT_NO_FATAL_FAILURE(Promote());
+  EXPECT_EQ(100, ShownZoomPercent(peek_));
+  EXPECT_EQ(100, ZoomPercent(source_));
+  EXPECT_FALSE(SiteHasZoom(SourceURL()));
+
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), 100);
+  EXPECT_EQ(ShownZoomPercent(peek_), ZoomPercent(source_));
+  EXPECT_TRUE(SiteHasZoom(SourceURL()));
+}
+
+IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
+                       PeekOpensAndIsPromotedAtTheStoredSiteZoom) {
+  ASSERT_NO_FATAL_FAILURE(OpenSource());
+  ASSERT_EQ(1, barc_tab_select(window_, source_));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, source_, BARC_PAGE_ZOOM_IN));
+  const int site = ShownZoomPercent(source_);
+  ASSERT_GT(site, 100);
+  ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
+  EXPECT_EQ(site, ShownZoomPercent(peek_));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), site);
+  EXPECT_EQ(site, ZoomPercent(source_));
+
+  ASSERT_NO_FATAL_FAILURE(Promote());
+  EXPECT_EQ(site, ShownZoomPercent(peek_));
+  EXPECT_EQ(site, ZoomPercent(source_));
+}
+
+IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
+                       DiscardedPeekKeepsItsZoomToItself) {
+  ASSERT_NO_FATAL_FAILURE(OpenSource());
+  ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
+  ASSERT_EQ(1, barc_tab_select(window_, source_));
+  [(__bridge NSView*)barc_tab_native_view(window_, peek_) removeFromSuperview];
+  auto replacement = content::WebContents::Create(
+      content::WebContents::CreateParams(Owner()->GetProfile()));
+  auto* contents = replacement.get();
+  Tabs()->DiscardWebContents(Contents(peek_), std::move(replacement));
+  ASSERT_EQ(contents, Contents(peek_));
+  ASSERT_TRUE(content::NavigateToURL(contents, TargetURL()));
+  ASSERT_EQ(1, barc_tab_select(window_, peek_));
+  ASSERT_EQ(1, barc_tab_execute_command(window_, peek_, BARC_PAGE_ZOOM_IN));
+  EXPECT_GT(ShownZoomPercent(peek_), 100);
+  EXPECT_EQ(100, ZoomPercent(source_));
+  EXPECT_FALSE(SiteHasZoom(SourceURL()));
 }
