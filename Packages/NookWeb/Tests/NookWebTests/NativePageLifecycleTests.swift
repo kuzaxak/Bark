@@ -4364,6 +4364,162 @@ struct NativeVaultFormTests {
         #expect(native.vaultFills.count == (change == "spent" ? 2 : change == "otherTab" ? 0 : 1))
     }
 
+    @Test func usernameStepCarriesItsPickThroughPasswordAndCode() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"first-user", "second":"second-user"])
+        let native = f.host.finishCreate(0)
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        #expect(presenter.items.map(\.id) == ["login:first", "login:second"])
+        presenter.pick(1)
+        #expect(await waitForState { native.vaultFills.count == 1 })
+        #expect(native.vaultFills.map(\.1) == ["second-user"])
+        #expect(native.vaultFills.map(\.2) == [""])
+        let methods = await transport.methods
+        #expect(!methods.contains("password") && !methods.contains("code"))
+
+        native.vaultCurrent = false; native.vaultFocus?(nil)
+        native.onEvent?(.committed(URL(string:"https://vault.synthetic.invalid/challenge")))
+        await agentCallbacks()
+        #expect(native.vaultFills.count == 1)
+        #expect(await transport.secretIDs.isEmpty)
+
+        native.focusVault(.password)
+        #expect(await waitForState { native.vaultFills.count == 2 })
+        #expect(presenter.nativeCompletion == nil)
+        native.onEvent?(.committed(URL(string:"https://vault.synthetic.invalid/verify")))
+        native.focusVault(.code)
+        #expect(await waitForState { native.vaultFills.count == 3 })
+        #expect(presenter.nativeCompletion == nil)
+        #expect(native.vaultFills.map(\.1) == ["second-user", "second-user", ""])
+        #expect(native.vaultFills.map(\.2) == ["", "synthetic-password", "123456"])
+        #expect(await transport.secretIDs == ["second", "second"])
+    }
+
+    @Test func passwordPickAlsoCoversItsFormsUsername() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"first-user", "second":"second-user"])
+        let native = f.host.finishCreate(0)
+        native.focusVault(.password); try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick(1)
+        #expect(await waitForState { native.vaultFills.count == 1 })
+        #expect(native.vaultFills.first?.1 == "second-user")
+        #expect(native.vaultFills.first?.2 == "synthetic-password")
+        #expect(await transport.secretIDs == ["second"])
+        native.focusVault(.username)
+        #expect(await waitForState { presenter.nativeCompletion != nil })
+        #expect(native.vaultFills.count == 1)
+        native.focusVault(.code)
+        #expect(await waitForState { native.vaultFills.count == 2 })
+        #expect(native.vaultFills.last?.2 == "123456")
+        #expect(await transport.secretIDs == ["second", "second"])
+    }
+
+    @Test(arguments: ["otherOrigin", "otherSite", "otherTab", "otherProfile", "sameUsername", "spent"])
+    func usernamePickFillsOnlyItsOwnSignIn(change: String) async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"first-user", "second":"second-user"])
+        var native = f.host.finishCreate(0)
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick(1); try #require(await waitForState { native.vaultFills.count == 1 })
+        switch change {
+        case "otherOrigin": native.focusVault(.password, origin:"https://other.synthetic.invalid")
+        case "otherSite":
+            native.onEvent?(.committed(URL(string:"https://other.synthetic.invalid/")))
+            native.onEvent?(.committed(URL(string:"https://vault.synthetic.invalid/password")))
+            native.focusVault(.password)
+        case "otherTab":
+            _ = try #require(f.tabs.open(url:URL(string:"https://vault.synthetic.invalid")!, in:f.window, placement:.newTab))
+            native = f.host.finishCreate(f.host.creates.count - 1)
+            native.focusVault(.password)
+        case "otherProfile":
+            let page = try #require(f.window.selectedItemID.flatMap { f.tabs.session(for:$0) })
+            let other = Profile.createEphemeral(id:UUID())
+            page.detachedProfile = other; native.vaultProfileOverride = other.id
+            native.focusVault(.password)
+        case "sameUsername": native.focusVault(.username)
+        default:
+            native.focusVault(.password); try #require(await waitForState { native.vaultFills.count == 2 })
+            native.focusVault(.code); try #require(await waitForState { native.vaultFills.count == 3 })
+            native.focusVault(.password)
+        }
+        #expect(await waitForState { presenter.nativeCompletion != nil })
+        #expect(native.vaultFills.count == (change == "spent" ? 3 : change == "otherTab" ? 0 : 1))
+        #expect(await transport.secretIDs == (change == "spent" ? ["second", "second"] : []))
+    }
+
+    @Test func usernameFieldOffersOnlyAccountsWithAUsername() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"", "second":"second-user"])
+        let native = f.host.finishCreate(0)
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        #expect(presenter.items.map(\.id) == ["login:second"])
+        native.focusVault(.password)
+        #expect(await waitForState { presenter.nativeCompletion != nil && presenter.items.count == 2 })
+        #expect(presenter.items.map(\.id) == ["login:first", "login:second"])
+    }
+
+    @Test func newPickReplacesTheSignInsAccount() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"first-user", "second":"second-user"])
+        let native = f.host.finishCreate(0)
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick(1); try #require(await waitForState { native.vaultFills.count == 1 })
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick(0); try #require(await waitForState { native.vaultFills.count == 2 })
+        native.focusVault(.password)
+        #expect(await waitForState { native.vaultFills.count == 3 })
+        #expect(presenter.nativeCompletion == nil)
+        #expect(native.vaultFills.map(\.1) == ["second-user", "first-user", "first-user"])
+        #expect(await transport.secretIDs == ["first"])
+    }
+
+    @Test(arguments: [false, true])
+    func codeFieldOffersOnlyAccountsWithCodes(otherHasCode: Bool) async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings:f.tabs.settings,client:transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.listLogins(["first", "second"], usernames:["first":"first-user", "second":"second-user"],
+                                   codeless: otherHasCode ? ["second"] : ["first", "second"])
+        let native = f.host.finishCreate(0)
+        native.focusVault(.username); try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick(1); try #require(await waitForState { native.vaultFills.count == 1 })
+        native.focusVault(.password)
+        #expect(await waitForState { native.vaultFills.count == 2 })
+        native.focusVault(.code)
+        if otherHasCode {
+            #expect(await waitForState { presenter.nativeCompletion != nil })
+            #expect(presenter.items.map(\.id) == ["code:first"])
+        } else {
+            #expect(await waitForState { await transport.methods.filter { $0 == "logins" }.count == 3 })
+            await agentCallbacks()
+            #expect(presenter.nativeCompletion == nil)
+        }
+        #expect(native.vaultFills.count == 2)
+        #expect(await transport.secretIDs == ["second"])
+    }
+
     @Test(arguments: [false, true])
     func pickerOmitsUnaddressableLoginsBeforeFilteringForCodes(code: Bool) async throws {
         let fixture = try NativeModelFixture()
@@ -5330,7 +5486,11 @@ private actor SyntheticVaultRequests: VaultRequests {
     }
     var listedUsername = "synthetic-user"
     var listedIDs = ["synthetic"]
-    func listLogins(_ ids: [String]) { listedIDs = ids }
+    var listedUsernames: [String: String] = [:]
+    var codeless: Set<String> = []
+    func listLogins(_ ids: [String], usernames: [String: String] = [:], codeless: Set<String> = []) {
+        listedIDs = ids; listedUsernames = usernames; self.codeless = codeless
+    }
     var secretIDs: [String] = []
     var passwordUsername = "synthetic-user"
     func passwordUsers(listed:String, reply:String) { listedUsername = listed; passwordUsername = reply }
@@ -5429,7 +5589,8 @@ private actor SyntheticVaultRequests: VaultRequests {
                 let exists = (params["username"] as? String) == "synthetic-user"
                 result = ["disposition": exists ? "update" : "create", "ticket": writeScenario == "invalidTicket" ? "" : "test-ticket"]
             }
-        case "logins": result = ["logins":listedIDs.map { ["id":$0,"username":listedUsername,"title":"Fixture","hasCode":true] }]
+        case "logins": result = ["logins":listedIDs.map { ["id":$0,"username":listedUsernames[$0] ?? listedUsername,"title":"Fixture",
+                                                            "hasCode":!codeless.contains($0)] }]
         case "passkeys":
             passkeyAllowed.append(params["allowCredentials"] as? [String] ?? [])
             result = ["passkeys":listedCredentials.map { ["credentialId":$0,"userName":"synthetic-user","title":"Synthetic"] }]
@@ -5449,7 +5610,8 @@ private actor SyntheticVaultRequests: VaultRequests {
             saves.append((params["origin"] as! String,params["username"] as! String,params["password"] as! String,params["profile"] as? String))
             if writeScenario == "lostReply" { throw VaultClientError.connectionClosed }
             result = ["outcome": "saved"]
-        case "password": result = ["username":passwordUsername,"password":"synthetic-password"]
+        case "password": result = ["username":(params["id"] as? String).flatMap { listedUsernames[$0] } ?? passwordUsername,
+                                   "password":"synthetic-password"]
         case "code": result = ["code":"123456","period":30,"remaining":20]
         default: throw VaultClientError.malformedResponse
         }
@@ -5742,9 +5904,12 @@ final class NativeTestPage: PageNavigation, VaultNativePage {
         vaultCurrent = false; vaultFills.append((token,username,secret)); return true
     }
     func focusVault(code: Bool = false, origin: String = "https://vault.synthetic.invalid") {
+        focusVault(code ? .code : .password, origin: origin)
+    }
+    func focusVault(_ field: VaultNativeFocus.Field, origin: String = "https://vault.synthetic.invalid") {
         vaultCurrent = true; vaultDocumentCurrent = true; vaultSerial += 1
         mountVaultView()
-        vaultFocus?(VaultNativeFocus(token:vaultSerial,origin:origin,isCode:code,view:vaultView,anchor:CGRect(x:10,y:10,width:150,height:24)))
+        vaultFocus?(VaultNativeFocus(token:vaultSerial,origin:origin,field:field,view:vaultView,anchor:CGRect(x:10,y:10,width:150,height:24)))
     }
 
     var blockingPolicies: [ContentBlockerManager.NetworkPagePolicy] = []

@@ -1040,6 +1040,7 @@ final class ChromiumPageNavigation: PageNavigation {
 
 
 extension ChromiumPageNavigation: VaultNativePage {
+    private static let barcVaultUsername: Int32 = 2
     var vaultProfileID: UUID? { profileID }
     func observeVaultPasskeys(_ callback: (@MainActor (VaultNativePasskeyRequest?) -> Void)?) {
         let previous = vaultPasskeyCallback; vaultPasskeyCallback = callback
@@ -1106,7 +1107,13 @@ extension ChromiumPageNavigation: VaultNativePage {
                 guard let pointer else { return }
                 let context = Unmanaged<CallbackContext>.fromOpaque(pointer).takeUnretainedValue()
                 guard let owner = context.owner, owner.observation == token, !owner.invalidated else { return }
-                guard focus != 0, kind == BARC_VAULT_PASSWORD.rawValue || kind == BARC_VAULT_ONE_TIME_CODE.rawValue, let nativeView,
+                let field: VaultNativeFocus.Field? = switch kind {
+                case Int32(BARC_VAULT_PASSWORD.rawValue): .password
+                case Int32(BARC_VAULT_ONE_TIME_CODE.rawValue): .code
+                case ChromiumPageNavigation.barcVaultUsername: .username
+                default: nil
+                }
+                guard focus != 0, let field, let nativeView,
                       let origin = ChromiumPageNavigation.fileString(origin, limit: 4096),
                       [x,y,width,height].allSatisfy(\.isFinite), width > 0, height > 0 else {
                     owner.vaultCallback?(nil); return
@@ -1116,7 +1123,7 @@ extension ChromiumPageNavigation: VaultNativePage {
                 if !view.isFlipped { rect.origin.y = view.bounds.height - rect.maxY }
                 rect = rect.intersection(view.bounds)
                 guard !rect.isNull, !rect.isEmpty, owner.vaultFocusIsCurrent(focus) else { owner.vaultCallback?(nil); return }
-                owner.vaultCallback?(VaultNativeFocus(token:focus,origin:origin,isCode:kind == BARC_VAULT_ONE_TIME_CODE.rawValue,view:view,anchor:rect))
+                owner.vaultCallback?(VaultNativeFocus(token:focus,origin:origin,field:field,view:view,anchor:rect))
             }
         }
         if bridge.tab_observe_vault(observation, native) != 1 { callback?(nil) }

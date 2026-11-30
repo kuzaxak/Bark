@@ -27,14 +27,15 @@ extension VaultClient: VaultRequests {}
 /// Browser-originated focused-field capability. No renderer-selected origin,
 /// profile, frame ID or selector is accepted from the application.
 public struct VaultNativeFocus {
+    public enum Field: Hashable, Sendable { case username, password, code }
     public let token: UInt64
     public let origin: String
-    public let isCode: Bool
+    public let field: Field
     public weak var view: NSView?
     public weak var window: NSWindow?
     public let anchor: CGRect
-    public init(token: UInt64, origin: String, isCode: Bool, view: NSView, anchor: CGRect) {
-        self.token = token; self.origin = origin; self.isCode = isCode
+    public init(token: UInt64, origin: String, field: Field, view: NSView, anchor: CGRect) {
+        self.token = token; self.origin = origin; self.field = field
         self.view = view; self.window = view.window; self.anchor = anchor
     }
 }
@@ -285,13 +286,18 @@ public final class VaultService {
         NotificationCenter.default.post(name: Self.nativeStateChanged, object: self)
     }
 }
-/// A Pawl entry the user picked and Bark filled in a tab. The same sign-in's other field kind on
-/// that origin, such as the one-time code after the password, fills once from it without a picker.
+/// A Pawl entry the user picked and Bark filled in a tab. Each field kind of the same sign-in on that
+/// origin not yet filled from it, such as the password after the username, fills once from it without a picker.
 struct NativeVaultChoice {
     let origin: String
     let profile: String
     let loginID: String
-    let filledCode: Bool
+    var filled: Set<VaultNativeFocus.Field>
+
+    /// A password fill also writes the username of the password's form.
+    static func fills(_ field: VaultNativeFocus.Field) -> Set<VaultNativeFocus.Field> {
+        field == .password ? [.username, .password] : [field]
+    }
 
     func isSameOrigin(as url: URL?) -> Bool {
         guard let url, let site = URL(string: origin) else { return false }
@@ -854,8 +860,8 @@ private final class NativeVaultAttachment {
         authorizedFill = nil
         let admitted = page.fillVault(focus.token, username: reply.username, secret: reply.secret)
         if admitted, let chosen = reply.chosen, let profile = page.vaultProfileID?.uuidString {
-            session?.nativeVaultChoice = NativeVaultChoice(origin: focus.origin, profile: profile,
-                                                           loginID: chosen, filledCode: focus.isCode)
+            session?.nativeVaultChoice = NativeVaultChoice(origin: focus.origin, profile: profile, loginID: chosen,
+                                                           filled: NativeVaultChoice.fills(focus.field))
         }
         if self.generation == generation { cancel(showRetry: !admitted) }
     }
@@ -928,11 +934,15 @@ private final class NativeVaultAttachment {
             }
             guard let self, self.current(focus, generation), let presenter = service.presenter,
                   let view = focus.view else { return }
-            let items = focus.isCode ? logins.filter(\.hasCode).map(VaultPickerItem.init(code:)) : logins.map(VaultPickerItem.init(_:))
+            let items = switch focus.field {
+            case .username: logins.filter { !$0.username.isEmpty }.map(VaultPickerItem.init(_:))
+            case .password: logins.map(VaultPickerItem.init(_:))
+            case .code: logins.filter(\.hasCode).map(VaultPickerItem.init(code:))
+            }
             guard !items.isEmpty else { return }
             let reused = self.session?.nativeVaultChoice.flatMap { choice -> VaultPickerItem? in
                 guard choice.origin == focus.origin, choice.profile == profile,
-                      choice.filledCode != focus.isCode else { return nil }
+                      !choice.filled.contains(focus.field) else { return nil }
                 return items.first { item in
                     switch item.kind {
                     case .login(let id), .code(let id): id == choice.loginID
@@ -969,14 +979,19 @@ private final class NativeVaultAttachment {
                         if self.generation == generation { self.cancel(showRetry: true) }
                         return
                     }
-                    self.requestingSecret = true
                     do {
                         switch item.kind {
-                        case .login(let id) where !focus.isCode:
+                        case .login(let id) where focus.field == .username:
+                            guard let login = logins.first(where: { $0.id == id }) else { self.cancel(); return }
+                            self.receiveAuthorizedFill(username: login.username, secret: "", lifetime: .seconds(5),
+                                                       chosen: reused == nil ? id : nil, peer: nil, focus: focus, generation: generation)
+                        case .login(let id) where focus.field == .password:
+                            self.requestingSecret = true
                             let (reply, peer) = try await service.password(for: id, in: logins, origin: focus.origin, profile: profile)
                             self.receiveAuthorizedFill(username: reply.username, secret: reply.password, lifetime: .seconds(5),
                                                        chosen: reused == nil ? id : nil, peer: peer, focus: focus, generation: generation)
-                        case .code(let id) where focus.isCode:
+                        case .code(let id) where focus.field == .code:
+                            self.requestingSecret = true
                             let (reply, peer) = try await service.sendForFill(VaultCode(id: id, origin: focus.origin, profile: profile))
                             self.receiveAuthorizedFill(username: "", secret: reply.code, lifetime: .seconds(reply.remaining),
                                                        chosen: reused == nil ? id : nil, peer: peer, focus: focus, generation: generation)
@@ -986,7 +1001,7 @@ private final class NativeVaultAttachment {
                 }
             }
             if let reused {
-                self.session?.nativeVaultChoice = nil
+                self.session?.nativeVaultChoice?.filled.formUnion(NativeVaultChoice.fills(focus.field))
                 select(.selected(reused))
                 return
             }

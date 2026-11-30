@@ -51,7 +51,7 @@ Bark SHALL preserve the user's provider selection across disconnects, locks and 
 - **THEN** Chromium does not deliver a stored password to the document
 
 ### Requirement: Bound consent
-Bark SHALL honor a Pawl credential selection only for the chosen account in the requesting foreground field, document, profile and native owner. The one exception is the same sign-in's other field kind: after Bark fills a password or one-time code from an account the user picked, a genuine gesture on a field of the other kind in the same tab, origin and profile fills once from that account without a second chooser.
+Bark SHALL honor a Pawl credential selection only for the chosen account in the requesting foreground field, document, profile and native owner. The one exception is the rest of the same sign-in: after Bark fills a username, password or one-time code from an account the user picked, a genuine gesture on a field of a kind not yet filled from that pick, in the same tab, origin and profile, fills once from that account without a second chooser; the attempt spends that kind even if Pawl then denies authorization. A password fill also fills its form's username.
 
 #### Scenario: Account chooser outlives the field
 - **GIVEN** passwords or one-time codes exist for an embedded sign-in form
@@ -69,15 +69,16 @@ Bark SHALL honor a Pawl credential selection only for the chosen account in the 
 - **THEN** the original choice expires and no subsequent field receives the secret
 - **AND** if an unrelated application has focus when Pawl replies, Bark leaves that application in the foreground
 
-#### Scenario: Sign-in asks for the one-time code after the password
-- **GIVEN** the user picked an account and Bark filled its password
-- **WHEN** the user clicks or tabs into a one-time code field in the same tab, origin and profile, on the same document or a later one
-- **THEN** Bark fills the code of the picked account without showing the chooser
+#### Scenario: Sign-in asks for the username, password and code on separate steps
+- **GIVEN** the user picked an account at a username field whose form shows no password field, and Bark filled only the username without fetching a secret
+- **WHEN** the user clicks or tabs into the password field and later a one-time code field in the same tab, origin and profile, on the same document or a later one
+- **THEN** Bark fills the password and then the code of the picked account without showing the chooser
+- **AND** a pick at a username field whose form shows a password field fills both, as a pick at the password field does
 - **AND** the same holds for a password field after a picked one-time code
 
 #### Scenario: A picked account is not reused outside its sign-in
 - **GIVEN** the user picked an account and Bark filled a field from it
-- **WHEN** the next field is of the same kind, belongs to another origin, profile or tab, follows a visit to another origin, or follows a field already filled from that pick
+- **WHEN** the next field is of a kind already filled from that pick, belongs to another origin, profile or tab, or follows a visit to another origin
 - **THEN** Bark shows the chooser and fills nothing until the user selects an account
 - **AND** a pick the user replaced with another account is forgotten
 

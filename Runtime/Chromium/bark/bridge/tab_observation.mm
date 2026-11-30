@@ -84,6 +84,8 @@
 #include "components/autofill/core/browser/foundations/scoped_autofill_managers_observation.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_form_cache.h"
+#include "components/password_manager/core/browser/password_manager_interface.h"
 #include "components/password_manager/core/common/password_manager_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -217,6 +219,35 @@ VaultCodeFields CodeFieldsFor(const autofill::FormStructure& form,
   VaultCodeFields result;
   for (auto it = first; it != last; ++it) result.push_back((*it)->global_id());
   return result;
+}
+
+struct VaultSignIn {
+  int kind;
+  autofill::FieldRendererId password;
+};
+
+// Chromium's password parser takes a hidden password input when the form has
+// no other, and username-only sign-in steps can carry one.
+std::optional<VaultSignIn> VaultSignInFor(content::RenderFrameHost* frame,
+                                          const autofill::FormStructure& form,
+                                          const autofill::AutofillField& field) {
+  if (field.IsPasswordInputElement() || !field.is_focusable() || !field.is_visible() ||
+      !field.is_enabled() || field.is_readonly()) return std::nullopt;
+  auto* driver = password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(frame);
+  auto* manager = driver ? driver->GetPasswordManager() : nullptr;
+  auto* cache = manager ? manager->GetPasswordFormCache() : nullptr;
+  const auto* parsed = cache ? cache->GetPasswordForm(driver, field.renderer_id()) : nullptr;
+  if (!parsed || parsed->username_element_renderer_id != field.renderer_id() ||
+      parsed->HasNewPasswordElement()) return std::nullopt;
+  const auto& fields = form.fields();
+  const auto password = std::ranges::find_if(fields, [&](const auto& candidate) {
+    return candidate->host_frame() == field.host_frame() &&
+           candidate->renderer_id() == parsed->password_element_renderer_id;
+  });
+  if (parsed->HasPasswordElement() && password != fields.end() &&
+      (*password)->is_focusable() && (*password)->is_visible())
+    return VaultSignIn{BARC_VAULT_PASSWORD, parsed->password_element_renderer_id};
+  return VaultSignIn{BARC_VAULT_USERNAME, {}};
 }
 
 class NativeBlockInfoBar final : public ConfirmInfoBarDelegate {
@@ -509,7 +540,9 @@ class TabObservation : public content::WebContentsObserver,
     base::WeakPtr<views::Widget> physical_widget;
     autofill::FormGlobalId form;
     autofill::FieldGlobalId field;
+    int kind;
     autofill::FieldRendererId username;
+    autofill::FieldRendererId password;
     VaultCodeFields code_fields;
     gfx::RectF bounds;
   };
@@ -533,7 +566,7 @@ class TabObservation : public content::WebContentsObserver,
             const auto& focus = *self->vault_focus_;
             serial = focus.token;
             origin = focus.document.AsRenderFrameHostIfValid()->GetLastCommittedOrigin().Serialize();
-            kind = focus.code_fields.empty() ? 0 : 1;
+            kind = focus.kind;
             rect = focus.bounds;
             native = self->web_contents()->GetRenderWidgetHostView()->GetNativeView().GetNativeNSView();
           }
@@ -607,8 +640,12 @@ class TabObservation : public content::WebContentsObserver,
     const auto* field = form ? form->GetFieldById(vault_focus_->field) : nullptr;
     if (!field || !field->is_focusable()) return false;
     const auto code_fields = CodeFieldsFor(*form, *field);
-    return code_fields == vault_focus_->code_fields &&
-           (!code_fields.empty() || field->IsPasswordInputElement());
+    if (code_fields != vault_focus_->code_fields) return false;
+    if (!code_fields.empty()) return true;
+    if (field->IsPasswordInputElement())
+      return vault_focus_->kind == BARC_VAULT_PASSWORD && vault_focus_->password == field->renderer_id();
+    const auto sign_in = VaultSignInFor(frame, *form, *field);
+    return sign_in && sign_in->kind == vault_focus_->kind && sign_in->password == vault_focus_->password;
   }
   void InvalidateVaultIfNeeded() {
     if (vault_submission_ && !VaultSaveCurrent(vault_submission_->token)) ClearVaultSave();
@@ -696,9 +733,9 @@ class TabObservation : public content::WebContentsObserver,
       ClearVaultFocus();
       return;
     }
-    AdmitCachedVaultField(frame);
+    AdmitCachedVaultField(frame, /*by_arrow=*/false);
   }
-  bool AdmitCachedVaultField(content::RenderFrameHost* frame) {
+  bool AdmitCachedVaultField(content::RenderFrameHost* frame, bool by_arrow) {
     const auto field = VaultFieldId(frame);
     if (!field.renderer_id) return false;
     auto* factory = autofill::ContentAutofillDriverFactory::FromWebContents(
@@ -716,6 +753,13 @@ class TabObservation : public content::WebContentsObserver,
       }
     }
     if (!target) return false;
+    if (by_arrow) {
+      auto pair = target->FindFormAndField(form, field);
+      if (pair.form_structure && pair.autofill_field && !pair.autofill_field->value().empty() &&
+          !pair.autofill_field->IsPasswordInputElement() &&
+          CodeFieldsFor(*pair.form_structure, *pair.autofill_field).empty() &&
+          VaultSignInFor(frame, *pair.form_structure, *pair.autofill_field)) return false;
+    }
     AdmitVaultFieldGesture(*target, form, field);
     return vault_focus_.has_value();
   }
@@ -754,7 +798,7 @@ class TabObservation : public content::WebContentsObserver,
         ![(NSView*)responder isDescendantOf:page] ||
         ([responder conformsToProtocol:@protocol(NSTextInputClient)] &&
          [(id<NSTextInputClient>)responder hasMarkedText])) return false;
-    return AdmitCachedVaultField(frame);
+    return AdmitCachedVaultField(frame, /*by_arrow=*/true);
   }
   void AdmitVaultFieldGesture(autofill::AutofillManager& manager,
       autofill::FormGlobalId form_id, autofill::FieldGlobalId field_id) {
@@ -775,9 +819,16 @@ class TabObservation : public content::WebContentsObserver,
     auto pair = manager.FindFormAndField(form_id, field_id);
     if (!pair.form_structure || !pair.autofill_field) return;
     auto code_fields = CodeFieldsFor(*pair.form_structure, *pair.autofill_field);
-    if (code_fields.empty() && !pair.autofill_field->IsPasswordInputElement()) return;
-    autofill::FieldRendererId username;
-    if (code_fields.empty()) {
+    int kind = code_fields.empty() ? BARC_VAULT_PASSWORD : BARC_VAULT_ONE_TIME_CODE;
+    autofill::FieldRendererId username, password;
+    if (code_fields.empty() && !pair.autofill_field->IsPasswordInputElement()) {
+      const auto sign_in = VaultSignInFor(frame, *pair.form_structure, *pair.autofill_field);
+      if (!sign_in) return;
+      kind = sign_in->kind;
+      username = field_id.renderer_id;
+      password = sign_in->password;
+    } else if (code_fields.empty()) {
+      password = field_id.renderer_id;
       for (const auto& field : pair.form_structure->fields()) {
         if (field->host_frame() == field_id.frame_token && field->is_focusable() &&
             (field->Type().GetTypes().contains(autofill::USERNAME) || field->autocomplete_attribute() == "username")) {
@@ -792,7 +843,7 @@ class TabObservation : public content::WebContentsObserver,
     if (!widget) return;
     CHECK_NE(vault_serial_, UINT64_MAX);
     const uint64_t serial = ++vault_serial_;
-    vault_focus_.emplace(VaultFocus{serial, frame->GetWeakDocumentPtr(), cache_frame->GetWeakDocumentPtr(), manager.GetWeakPtr(), owner->GetWeakPtr(), widget->GetWeakPtr(), form_id, field_id, username, std::move(code_fields), pair.autofill_field->bounds()});
+    vault_focus_.emplace(VaultFocus{serial, frame->GetWeakDocumentPtr(), cache_frame->GetWeakDocumentPtr(), manager.GetWeakPtr(), owner->GetWeakPtr(), widget->GetWeakPtr(), form_id, field_id, kind, username, password, std::move(code_fields), pair.autofill_field->bounds()});
     if (!VaultCurrent(serial)) { vault_focus_.reset(); return; }
     NotifyVaultFocus();
   }
@@ -810,6 +861,13 @@ class TabObservation : public content::WebContentsObserver,
     if (!driver) return false;
     // Consume before sending a typed driver command; no reusable secret capability.
     vault_focus_.reset();
+    if (request.kind == BARC_VAULT_USERNAME) {
+      if (std::string_view(username).empty() || !std::string_view(secret).empty()) return false;
+      driver->FillSuggestionById(request.username, autofill::FieldRendererId(),
+          base::UTF8ToUTF16(username), std::u16string(),
+          autofill::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
+      return true;
+    }
     if (!request.code_fields.empty()) {
       const std::string_view code(secret);
       if (code.empty() || code.size() > 8 || !base::IsStringASCII(code))
@@ -837,7 +895,7 @@ class TabObservation : public content::WebContentsObserver,
           fields, autofill::FillId::Create(), /*supports_refill=*/false,
           trigger->origin(), types).size() == targets.size();
     }
-    driver->FillSuggestionById(request.username, request.field.renderer_id,
+    driver->FillSuggestionById(request.username, request.password,
         base::UTF8ToUTF16(username), base::UTF8ToUTF16(secret),
         autofill::AutofillSuggestionTriggerSource::kManualFallbackPasswords);
     return true;
