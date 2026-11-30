@@ -16,6 +16,7 @@
 #include "bark/bridge/barc_bridge.h"
 #include "bark/bridge/barc_runtime_startup.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
@@ -59,12 +60,24 @@ extern const char kPeekSourceKey;
 void ResetPeekConsent(base::SupportsUserData::Data* data, const void* key);
 base::CallbackListSubscription PreservePeekDataAcrossDiscard(
     tabs::TabInterface* tab, const void* key);
+// Chromium ends isolated zoom at every new document.
+class PeekZoom : public content::WebContentsObserver {
+ public:
+  explicit PeekZoom(tabs::TabInterface* tab);
+  ~PeekZoom() override;
+  void DidFinishNavigation(content::NavigationHandle* navigation) override;
+
+ private:
+  void Isolate();
+  base::CallbackListSubscription discard_;
+};
 struct PeekRole : public base::SupportsUserData::Data {
   PeekRole(tabs::TabInterface* tab, tabs::TabInterface* source);
   ~PeekRole() override;
   base::WeakPtr<tabs::TabInterface> source;
   bool close_committed = false;
   base::CallbackListSubscription discard;
+  PeekZoom zoom;
 };
 struct PeekSource : public base::SupportsUserData::Data {
   PeekSource(tabs::TabInterface* source, tabs::TabInterface* peek);
