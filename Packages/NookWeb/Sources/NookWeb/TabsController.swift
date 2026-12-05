@@ -328,10 +328,12 @@ public final class TabsController {
                 guard profileDeletionAllows(copy, changed: change) else { return nil }
                 let ownershipChanged = nativeOwnershipChanged(by: change, in: copy)
                 guard !ownershipChanged || nativeEditIsAdmissible(copy, owner: owner) else { return nil }
-                tree = copy
+                if copy != tree { tree = copy }
                 if ownershipChanged { cancelInvalidNativeCreations() }
                 if undoable { pushUndo(change) }
-                device.prune(against: tree)
+                var pruned = device
+                pruned.prune(against: tree)
+                if pruned != device { device = pruned }
                 save()
                 if !change.isEmpty { onTreeChanged?() }
                 return change
@@ -1058,6 +1060,7 @@ public final class TabsController {
         }
         if case .main = owner { livePageCommitted(url, itemID: itemID) }
         guard tree(owner).scope(of: itemID) == .synced else {
+            guard tree(owner).item(itemID)?.url != url else { return }
             perform(owner, "setURL", undoable: false) { try $0.setURL(itemID, url) }
             return
         }
@@ -1077,6 +1080,7 @@ public final class TabsController {
             save()
             return
         }
+        guard tree(owner).item(itemID)?.pageTitle != title else { return }
         perform(owner, "setPageTitle", undoable: false) { try $0.setPageTitle(itemID, title) }
     }
 

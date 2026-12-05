@@ -115,8 +115,6 @@ final class NookDragSessionManager: ObservableObject {
 
     func unregisterDragSource(id: UUID) {
         registeredSources.removeValue(forKey: id)
-        // Clean up dead references
-        registeredSources = registeredSources.filter { $0.value.view != nil }
         if registeredSources.isEmpty {
             removeEventMonitor()
         }
@@ -157,6 +155,7 @@ final class NookDragSessionManager: ObservableObject {
             // Check if mouseDown is within any registered drag source
             activeDragSourceId = nil
             mouseDownEvent = nil
+            registeredSources = registeredSources.filter { $0.value.view != nil }
 
             if dragBarriers.allObjects.contains(where: { barrier in
                 barrier.window === event.window && !barrier.isHiddenOrHasHiddenAncestor

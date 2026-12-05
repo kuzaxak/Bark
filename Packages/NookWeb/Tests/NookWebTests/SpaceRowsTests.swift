@@ -104,6 +104,61 @@ struct SpaceRowsTests {
         #expect(changes { host.tabs.toggleFolder(folder) }, "a folder closing")
     }
 
+    /// A page tells the sidebar its URL and title again and again: a same-document commit, a
+    /// reload's commit and finish, a title it already had. A view showing the space's rows must
+    /// not hear any of it, and the tree must not be grouped again; a new URL or title is heard.
+    @Test func aPageRepeatingItsURLAndTitleLeavesTheRowsAlone() throws {
+        let host = try Host(); defer { host.cleanup() }
+        let spaceID = try #require(host.window.spaceID)
+        let tab = try #require(host.window.selectedItemID)
+        let page = try #require(host.tabs.session(for: tab)?.navigation as? NativeTestPage)
+        let url = URL(string: "https://page.invalid/a")!
+        page.onEvent?(.started(url)); page.onEvent?(.committed(url, sameDocument: false))
+        page.onEvent?(.finished(url, title: "Page", isReload: false))
+        #expect(host.tabs.tree.scope(of: tab) == .device)
+
+        #expect(sidebarHears(host, space: spaceID) { page.onEvent?(.committed(url, sameDocument: true)) } == .silent,
+                "a same-document commit of the URL the tab has")
+        #expect(sidebarHears(host, space: spaceID) {
+            page.onEvent?(.started(url)); page.onEvent?(.committed(url, sameDocument: false))
+        } == .silent, "a reload's commit")
+        #expect(sidebarHears(host, space: spaceID) { page.onEvent?(.finished(url, title: "Page", isReload: true)) } == .silent,
+                "a reload's finish")
+        #expect(sidebarHears(host, space: spaceID) { host.tabs.pageTitleChanged(itemID: tab, title: "Page") } == .silent,
+                "the title the tab has")
+
+        let next = URL(string: "https://page.invalid/b")!
+        #expect(sidebarHears(host, space: spaceID) { page.onEvent?(.committed(next, sameDocument: true)) } == .regrouped)
+        #expect(host.tabs.tree.item(tab)?.url == next)
+        #expect(sidebarHears(host, space: spaceID) { page.onEvent?(.titleChanged("Other")) } == .regrouped)
+        #expect(host.tabs.tree.item(tab)?.pageTitle == "Other")
+        #expect(host.tabs.rows(space: spaceID).first { $0.id == tab }?.item.url == next)
+    }
+
+    /// An edit that leaves the tree as it was, such as renaming a tab to the name it has.
+    @Test func anEditThatChangesNothingLeavesTheRowsAlone() throws {
+        let host = try Host(); defer { host.cleanup() }
+        let spaceID = try #require(host.window.spaceID)
+        let tab = try #require(host.window.selectedItemID)
+        #expect(sidebarHears(host, space: spaceID) { host.tabs.rename(tab, nil) } == .silent)
+        #expect(sidebarHears(host, space: spaceID) { host.tabs.rename(tab, "Named") } == .regrouped)
+        #expect(host.tabs.title(for: try #require(host.tabs.item(tab))) == "Named")
+    }
+
+    @Test func closingATabStillDropsWhatThisMacKeptAboutIt() throws {
+        let host = try Host(); defer { host.cleanup() }
+        let spaceID = try #require(host.window.spaceID)
+        let pinned = try #require(host.tabs.open(url: URL(string: "https://home.invalid")!, in: host.window,
+                                                 placement: .background, parent: .pinned(spaceID: spaceID)))
+        host.tabs.setOpenPage(pinned, OpenPage(url: URL(string: "https://home.invalid/away")!, title: "Away"))
+        host.tabs.markSeen([pinned])
+        #expect(host.tabs.device.openPages[pinned] != nil && host.tabs.device.lastSeen?[pinned] != nil)
+
+        #expect(sidebarHears(host, space: spaceID) { host.tabs.remove(pinned) } == .regrouped)
+        #expect(host.tabs.device.openPages[pinned] == nil)
+        #expect(host.tabs.device.lastSeen?[pinned] == nil)
+    }
+
     @Test func aClosedFolderShowsOnlyTheWindowsSelectedBookmark() throws {
         let host = try Host(); defer { host.cleanup() }
         let spaceID = try #require(host.window.spaceID)
@@ -147,4 +202,26 @@ struct SpaceRowsTests {
         host.tabs.select(outside, in: host.window)
         #expect(pinned().map(\.id) == [outer, inner])
     }
+}
+
+private enum SidebarHeard: Equatable { case silent, heardWithoutRegrouping, regrouped }
+
+/// What a view showing a space's rows, their titles and URLs hears of `edit`, and whether asking
+/// for the rows afterwards grouped the tree again.
+@MainActor
+private func sidebarHears(_ host: Host, space spaceID: UUID, _ edit: () -> Void) -> SidebarHeard {
+    func read() {
+        for row in host.tabs.rows(space: spaceID, in: host.window) {
+            _ = host.tabs.title(for: row.item)
+            _ = host.tabs.currentURL(for: row.item)
+        }
+    }
+    read()
+    let walks = host.tabs.treeWalks
+    let heard = Mutex(false)
+    withObservationTracking { read() } onChange: { heard.withLock { $0 = true } }
+    edit()
+    read()
+    if host.tabs.treeWalks != walks { return .regrouped }
+    return heard.withLock { $0 } ? .heardWithoutRegrouping : .silent
 }
