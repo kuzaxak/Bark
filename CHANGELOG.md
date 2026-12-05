@@ -35,6 +35,7 @@ Passwords are offered at the login field, one account choice carries through the
 ### Fixed
 
 - Zooming a Peek no longer zooms a page of the same site beneath it. A Peek opens at the site's zoom, keeps its own changes to itself, and takes the site's zoom again when you open it as a tab
+- Scrolling the sidebar's tab list no longer stutters while pages load or change their titles
 
 ## 2.0.2
 
