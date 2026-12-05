@@ -178,10 +178,11 @@ class PeekUnloadHandler final : public UnloadController::TabUnloadHandler {
  public:
   explicit PeekUnloadHandler(BrowserWindowInterface* browser)
       : browser_(browser->GetWeakPtr()) {}
-  bool ShouldSkipBeforeUnload(content::WebContents* contents) override {
+  bool ShouldSkipBeforeUnload(content::WebContents* contents) const override {
     return IsPeekCloseCommitted(tabs::TabInterface::GetFromContents(contents));
   }
-  bool ShouldShowCustomConfirmation(content::WebContents* contents) override {
+  bool ShouldShowCustomConfirmation(
+      content::WebContents* contents) const override {
     auto* tab = tabs::TabInterface::GetFromContents(contents);
     if (!browser_ || browser_->IsDeleteScheduled() || !tab ||
         tab->GetBrowserWindowInterface() != browser_.get() ||
