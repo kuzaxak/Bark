@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/extensions/extension_uninstall_dialog.cc b/chrome/browser/extensions/extension_uninstall_dialog.cc
-index 07ced68d81..a6e5f99fbd 100644
+index ef47ced2dd..27a5dca3c9 100644
 --- a/chrome/browser/extensions/extension_uninstall_dialog.cc
 +++ b/chrome/browser/extensions/extension_uninstall_dialog.cc
 @@ -14,8 +14,10 @@
@@ -18,8 +18,8 @@ index 07ced68d81..a6e5f99fbd 100644
  #include "extensions/common/manifest_handlers/icons_handler.h"
  #include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 +#include "ui/base/base_window.h"
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
  #include "ui/base/page_transition_types.h"
- #include "ui/base/window_open_disposition.h"
  #include "ui/display/display.h"
 @@ -81,6 +84,37 @@ ExtensionUninstallDialog::ExtensionUninstallDialog(
  

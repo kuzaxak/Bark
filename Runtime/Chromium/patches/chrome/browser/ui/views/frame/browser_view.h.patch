@@ -1,16 +1,16 @@
 diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
-index 6c4807bbaa..821b3a3ff4 100644
+index 39f1b1c431..947eded752 100644
 --- a/chrome/browser/ui/views/frame/browser_view.h
 +++ b/chrome/browser/ui/views/frame/browser_view.h
-@@ -58,6 +58,7 @@
- #include "ui/base/metadata/metadata_header_macros.h"
+@@ -59,6 +59,7 @@
+ #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
  #include "ui/base/mojom/window_show_state.mojom-forward.h"
  #include "ui/base/pointer/touch_ui_controller.h"
 +#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
  #include "ui/gfx/native_ui_types.h"
  #include "ui/views/controls/button/button.h"
  #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
-@@ -114,6 +115,7 @@ class VerticalTabStripStateController;
+@@ -115,6 +116,7 @@ class VerticalTabStripStateController;
  
  namespace ui {
  class NativeTheme;
@@ -18,7 +18,7 @@ index 6c4807bbaa..821b3a3ff4 100644
  }  // namespace ui
  
  namespace version_info {
-@@ -147,6 +149,8 @@ class BrowserView : public BrowserWindow,
+@@ -148,6 +150,8 @@ class BrowserView : public BrowserWindow,
    METADATA_HEADER(BrowserView, views::ClientView)
  
   public:
@@ -27,7 +27,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    // The name of a key to store on the window handle so that other code can
    // locate this object using just the handle.
    static constexpr char kBrowserViewKey[] = "__BROWSER_VIEW__";
-@@ -157,13 +161,11 @@ class BrowserView : public BrowserWindow,
+@@ -158,13 +162,11 @@ class BrowserView : public BrowserWindow,
    ~BrowserView() override;
  
    void set_browser_widget(std::unique_ptr<BrowserWidget> widget) {
@@ -45,7 +45,7 @@ index 6c4807bbaa..821b3a3ff4 100644
  
    // Returns a pointer to the BrowserView* interface implementation (an
    // instance of this object, typically) for a given native window, or null if
-@@ -189,6 +191,18 @@ class BrowserView : public BrowserWindow,
+@@ -190,6 +192,18 @@ class BrowserView : public BrowserWindow,
    const BrowserWindowInterface* browser() const { return browser_; }
  
    Profile* GetProfile() const;
@@ -64,7 +64,7 @@ index 6c4807bbaa..821b3a3ff4 100644
  
    const TopControlsSlideController* top_controls_slide_controller() const {
      return top_controls_slide_controller_.get();
-@@ -411,6 +425,9 @@ class BrowserView : public BrowserWindow,
+@@ -422,6 +436,9 @@ class BrowserView : public BrowserWindow,
    // hosted in an OverlayWidget.
    views::Widget* GetWidgetForAnchoring();
  
@@ -74,7 +74,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    // Returns true if the view has been initialized.
    bool initialized() const { return initialized_; }
  
-@@ -513,6 +530,7 @@ class BrowserView : public BrowserWindow,
+@@ -524,6 +541,7 @@ class BrowserView : public BrowserWindow,
    void Activate() override;
    void Deactivate() override;
    bool IsActive() const override;
@@ -82,7 +82,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    void FlashFrame(bool flash) override;
    ui::ZOrderLevel GetZOrderLevel() const override;
    void SetZOrderLevel(ui::ZOrderLevel order) override;
-@@ -597,6 +615,7 @@ class BrowserView : public BrowserWindow,
+@@ -609,6 +627,7 @@ class BrowserView : public BrowserWindow,
        int download_count,
        DownloadCloseType dialog_type,
        base::OnceCallback<void(bool)> callback) override;
@@ -90,7 +90,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    void ShowAppMenu() override;
    content::KeyboardEventProcessingResult PreHandleKeyboardEvent(
        const input::NativeWebKeyboardEvent& event) override;
-@@ -738,6 +757,7 @@ class BrowserView : public BrowserWindow,
+@@ -749,6 +768,7 @@ class BrowserView : public BrowserWindow,
        ui::ElementIdentifier element_id) const override;
  
    // ui::AcceleratorTarget:
@@ -98,7 +98,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
  
    // GlobalErrorObserver:
-@@ -828,6 +848,26 @@ class BrowserView : public BrowserWindow,
+@@ -842,6 +862,26 @@ class BrowserView : public BrowserWindow,
    void DeleteBrowserWindow() final;
  
   private:
@@ -125,7 +125,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    // Do not friend BrowserViewLayout. Use the BrowserViewLayoutDelegate
    // interface to keep these two classes decoupled and testable.
    friend class BrowserViewLayoutDelegateImpl;
-@@ -1093,12 +1133,24 @@ class BrowserView : public BrowserWindow,
+@@ -1100,12 +1140,24 @@ class BrowserView : public BrowserWindow,
    class ExclusiveAccessContextImpl;
    std::unique_ptr<ExclusiveAccessContextImpl> exclusive_access_context_;
  
@@ -152,7 +152,7 @@ index 6c4807bbaa..821b3a3ff4 100644
    base::CallbackListSubscription chip_visibility_subscription_;
  
    // BrowserView layout (LTR one is pictured here).
-@@ -1224,6 +1276,18 @@ class BrowserView : public BrowserWindow,
+@@ -1231,6 +1283,18 @@ class BrowserView : public BrowserWindow,
  
    // The view that contains all visible WebContents.
    raw_ptr<MultiContentsView> multi_contents_view_ = nullptr;
@@ -171,7 +171,7 @@ index 6c4807bbaa..821b3a3ff4 100644
  
    // The view responsible for housing the contents of the vertical tab strip.
    raw_ptr<VerticalTabStripRegionView> vertical_tab_strip_region_view_ = nullptr;
-@@ -1413,6 +1477,9 @@ class BrowserView : public BrowserWindow,
+@@ -1420,6 +1484,9 @@ class BrowserView : public BrowserWindow,
    base::EnumSet<TabStripAndWebAppViewsReparentedState>
        tab_strip_web_apps_reparented_state_;
  

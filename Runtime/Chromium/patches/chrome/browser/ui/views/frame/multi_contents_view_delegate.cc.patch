@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc b/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc
-index dbaa65affb..b638b802a7 100644
+index f0eff4a57a..e3c54e092a 100644
 --- a/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc
 +++ b/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc
 @@ -4,6 +4,8 @@
@@ -12,7 +12,7 @@ index dbaa65affb..b638b802a7 100644
  #include "chrome/browser/sessions/session_service_factory.h"
  #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 @@ -25,6 +27,13 @@
- #include "ui/base/window_open_disposition.h"
+ #include "ui/base/page_transition_types.h"
  #include "url/url_constants.h"
  
 +void MultiContentsViewDelegate::ResizeDividers(

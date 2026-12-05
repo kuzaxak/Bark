@@ -1,5 +1,5 @@
 diff --git a/ui/views/controls/native/native_view_host_mac.mm b/ui/views/controls/native/native_view_host_mac.mm
-index 4245018fb6..08a615b182 100644
+index 7d480ddb51..959902aa7f 100644
 --- a/ui/views/controls/native/native_view_host_mac.mm
 +++ b/ui/views/controls/native/native_view_host_mac.mm
 @@ -16,6 +16,7 @@
@@ -10,7 +10,7 @@ index 4245018fb6..08a615b182 100644
  
  namespace views {
  namespace {
-@@ -141,7 +142,10 @@ void NativeViewHostMac::AttachNativeView() {
+@@ -148,7 +149,10 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
    // call below because of crashes being observed in the field.
    NSView* superview =
        window_host->native_widget_mac()->GetNativeView().GetNativeNSView();
@@ -21,7 +21,7 @@ index 4245018fb6..08a615b182 100644
  
    // If adding the native view to another view hierarchy removed it from its
    // host window where it was the contentView (new AppKit behavior as of macOS
-@@ -155,12 +159,19 @@ void NativeViewHostMac::AttachNativeView() {
+@@ -162,12 +166,19 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
  
    if (native_view_hostable_) {
      native_view_hostable_->ViewsHostableAttach(this);
@@ -41,9 +41,9 @@ index 4245018fb6..08a615b182 100644
    window_host->OnNativeViewHostAttach(host_, native_view_);
  }
  
-@@ -179,12 +190,19 @@ void NativeViewHostMac::NativeViewDetaching(bool destroyed) {
+@@ -186,12 +197,19 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
  
-   DCHECK(native_view_ == host_native_view);
+   CHECK(native_view_ == host_native_view, base::NotFatalUntil::M163);
  
 +  ViewTracker alive(host_);
    if (native_view_hostable_) {
@@ -61,7 +61,7 @@ index 4245018fb6..08a615b182 100644
    }
  
    EnsureNativeViewHasNoChildWidgets(native_view_);
-@@ -192,6 +210,8 @@ void NativeViewHostMac::NativeViewDetaching(bool destroyed) {
+@@ -199,6 +217,8 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
    // NativeWidgetNSWindowBridge can be null when Widget is closing.
    if (window_host) {
      window_host->OnNativeViewHostDetach(host_);
@@ -70,7 +70,7 @@ index 4245018fb6..08a615b182 100644
    }
  
    // If the previous call to AttachNativeView() removed the native_view_ from
-@@ -209,6 +229,8 @@ void NativeViewHostMac::NativeViewDetaching(bool destroyed) {
+@@ -216,6 +236,8 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
    // preserves the pre-Ventura behavior of NativeViewDetaching().
    if ([originating_window contentView] == nil) {
      [originating_window setContentView:native_view_];
@@ -79,7 +79,7 @@ index 4245018fb6..08a615b182 100644
    }
  
    native_view_ = nil;
-@@ -219,7 +241,10 @@ void NativeViewHostMac::AddedToWidget() {
+@@ -226,7 +248,10 @@ void EnsureNativeViewHasNoChildWidgets(NSView* native_view) {
      return;
    }
  

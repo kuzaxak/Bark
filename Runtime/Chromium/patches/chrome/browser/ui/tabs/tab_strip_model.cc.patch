@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/tabs/tab_strip_model.cc b/chrome/browser/ui/tabs/tab_strip_model.cc
-index e03b98f928..a947851367 100644
+index 071f220548..cb04187389 100644
 --- a/chrome/browser/ui/tabs/tab_strip_model.cc
 +++ b/chrome/browser/ui/tabs/tab_strip_model.cc
-@@ -419,10 +419,11 @@ std::unique_ptr<content::WebContents> TabStripModel::DiscardWebContents(
+@@ -514,10 +514,11 @@ std::unique_ptr<content::WebContents> TabStripModel::DiscardWebContents(
  }
  
  std::unique_ptr<tabs::TabModel> TabStripModel::DetachTabAtForInsertion(
@@ -16,7 +16,7 @@ index e03b98f928..a947851367 100644
    return std::move(dt->tab);
  }
  
-@@ -493,7 +494,8 @@ TabStripModel::DetachTabsAndCollectionsForInsertion(
+@@ -592,7 +593,8 @@ TabStripModel::DetachTabsAndCollectionsForInsertion(
  std::unique_ptr<DetachedTab> TabStripModel::DetachTabWithReasonAt(
      int index,
      TabRemovedReason web_contents_remove_reason,
@@ -26,7 +26,7 @@ index e03b98f928..a947851367 100644
    ReentrancyCheck reentrancy_check(&reentrancy_guard_);
  
    CHECK_NE(GetActiveTab(), nullptr) << "Activate the TabStripModel by "
-@@ -515,7 +517,7 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabWithReasonAt(
+@@ -614,7 +616,7 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabWithReasonAt(
                            /*create_historical_tab=*/false,
                            web_contents_remove_reason, tab_detach_reason);
    notifications.detached_tab.push_back(std::move(dt));
@@ -35,7 +35,7 @@ index e03b98f928..a947851367 100644
    return std::move(notifications.detached_tab[0]);
  }
  
-@@ -942,18 +944,36 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabImpl(
+@@ -1041,18 +1043,36 @@ std::unique_ptr<DetachedTab> TabStripModel::DetachTabImpl(
      id = delegate_->CreateHistoricalTab(tab->GetContents());
    }
  
@@ -74,7 +74,7 @@ index e03b98f928..a947851367 100644
    // Sort the DetachedTab in decreasing order of
    // `index_before_any_removals`. This is because `index_before_any_removals` is
    // used by observers to update their own copy of TabStripModel state, and each
-@@ -997,6 +1017,29 @@ void TabStripModel::SendDetachWebContentsNotifications(
+@@ -1096,6 +1116,29 @@ void TabStripModel::SendDetachWebContentsNotifications(
      notifications->initially_active_tab = nullptr;
    }
  
@@ -104,7 +104,7 @@ index e03b98f928..a947851367 100644
    for (auto& dt : notifications->detached_tab) {
      if (TabRemoveReasonUtils::WillDeleteWebContents(dt->remove_reason)) {
        // This destroys the WebContents, which will also send
-@@ -1005,6 +1048,12 @@ void TabStripModel::SendDetachWebContentsNotifications(
+@@ -1104,6 +1147,12 @@ void TabStripModel::SendDetachWebContentsNotifications(
      }
    }
  
@@ -117,7 +117,7 @@ index e03b98f928..a947851367 100644
    if (empty()) {
      for (auto& observer : observers_) {
        observer.TabStripEmpty();
-@@ -1576,7 +1625,9 @@ void TabStripModel::DeselectTabAt(int index) {
+@@ -1681,7 +1730,9 @@ void TabStripModel::DeselectTabAt(int index) {
      // If the tab is already deselected, no need to do anything.
      return;
    } else if (selection_model_.size() == 1 ||
@@ -128,7 +128,7 @@ index e03b98f928..a947851367 100644
      // One tab must be selected and this tab is currently selected so we can't
      // unselect it.
      return;
-@@ -1924,12 +1975,34 @@ void TabStripModel::UpdateSplitRatio(split_tabs::SplitTabId split_id,
+@@ -2027,12 +2078,34 @@ void TabStripModel::UpdateSplitRatio(split_tabs::SplitTabId split_id,
  
    split_tabs::SplitTabVisualData old_visual_data = *split_data->visual_data();
    split_data->visual_data()->set_split_ratio(split_ratio);
@@ -160,10 +160,10 @@ index e03b98f928..a947851367 100644
 +      SplitTabChange::SplitVisualChangeReason::kRatioUpdated, is_intermediate);
 +}
 +
- void TabStripModel::UpdateTabInSplit(tabs::TabInterface* split_tab,
-                                      int update_index,
+ void TabStripModel::UpdateTabInSplit(tabs::TabHandle split_tab,
+                                      tabs::TabHandle update_tab,
                                       SplitUpdateType update_type) {
-@@ -1962,11 +2035,13 @@ void TabStripModel::UpdateTabInSplit(tabs::TabInterface* split_tab,
+@@ -2071,11 +2144,13 @@ void TabStripModel::UpdateTabInSplit(tabs::TabHandle split_tab,
  void TabStripModel::ReverseTabsInSplit(split_tabs::SplitTabId split_id) {
    ReentrancyCheck reentrancy_check(&reentrancy_guard_);
  
@@ -182,7 +182,7 @@ index e03b98f928..a947851367 100644
  }
  
  split_tabs::SplitTabId TabStripModel::AddToNewSplit(
-@@ -1975,8 +2050,8 @@ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
+@@ -2084,8 +2159,8 @@ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
      split_tabs::SplitTabCreatedSource source) {
    ReentrancyCheck reentrancy_check(&reentrancy_guard_);
  
@@ -193,7 +193,7 @@ index e03b98f928..a947851367 100644
  
    // If there is only one entry in `indices`, use the active index as the pivot
    // index. Otherwise, use the first index.
-@@ -2013,19 +2088,92 @@ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
+@@ -2121,19 +2196,92 @@ split_tabs::SplitTabId TabStripModel::AddToNewSplit(
    return split_id;
  }
  
@@ -294,7 +294,7 @@ index e03b98f928..a947851367 100644
  
    CompleteModelUpdateTransaction();
  }
-@@ -4559,6 +4707,11 @@ split_tabs::SplitTabId TabStripModel::AddToSplitImpl(
+@@ -4936,6 +5084,11 @@ split_tabs::SplitTabId TabStripModel::AddToSplitImpl(
      tabs.push_back(tab);
    }
  
@@ -306,7 +306,7 @@ index e03b98f928..a947851367 100644
    // Add the tabs to a split with the active index.
    MoveTabsAndSetPropertiesImpl(indices, pivot_index,
                                 GetTabGroupForTab(pivot_index),
-@@ -4724,6 +4877,11 @@ void TabStripModel::UpdateTabInSplitImpl(tabs::TabInterface* split_tab,
+@@ -5110,6 +5263,11 @@ void TabStripModel::UpdateTabInSplitImpl(tabs::TabHandle split_tab,
      split_indices.emplace_back(GetIndexOfTab(tab));
    }
  
@@ -318,7 +318,7 @@ index e03b98f928..a947851367 100644
    // Insert the active index into the sorted `indices`.
    auto position =
        lower_bound(split_indices.begin(), split_indices.end(), active_index());
-@@ -4963,11 +5121,18 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+@@ -5360,11 +5518,18 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
    std::optional<int> next_selected_index =
        DetermineNewSelectedIndex(tab_to_remove);
    const bool removed_tab_is_split = tab_to_remove->IsSplit();
@@ -342,7 +342,7 @@ index e03b98f928..a947851367 100644
    }
  
    if (tab_detach_reason == tabs::TabInterface::DetachReason::kDelete) {
-@@ -4981,18 +5146,19 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
+@@ -5378,18 +5543,19 @@ std::unique_ptr<tabs::TabModel> TabStripModel::RemoveTabFromIndexImpl(
            contents_data_->RemoveTabAtIndexRecursive(index).release()));
    selection_model_.RemoveTabFromSelection(tab_to_remove);
    selection_model_.InvalidateListSelectionModel(base::PassKey<TabStripModel>());
@@ -368,7 +368,7 @@ index e03b98f928..a947851367 100644
          if (next_selected_tab) {
            selection_model_.AddTabToSelection(next_selected_tab);
            selection_model_.SetActiveTab(next_selected_tab);
-@@ -5058,12 +5224,12 @@ void TabStripModel::MoveTabToIndexImpl(
+@@ -5455,12 +5621,12 @@ void TabStripModel::MoveTabToIndexImpl(
      FixOpeners(initial_index);
    }
  

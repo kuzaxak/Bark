@@ -1,16 +1,16 @@
 diff --git a/components/performance_manager/freezing/freezing_policy_unittest.cc b/components/performance_manager/freezing/freezing_policy_unittest.cc
-index 63f142606e..d1c2956634 100644
+index b930d286e1..091eec0781 100644
 --- a/components/performance_manager/freezing/freezing_policy_unittest.cc
 +++ b/components/performance_manager/freezing/freezing_policy_unittest.cc
-@@ -17,6 +17,7 @@
- #include "base/numerics/safe_conversions.h"
+@@ -19,6 +19,7 @@
  #include "base/rand_util.h"
  #include "base/test/power_monitor_test.h"
+ #include "base/test/scoped_amount_of_physical_memory_override.h"
 +#include "base/test/scoped_command_line.h"
  #include "base/test/scoped_feature_list.h"
  #include "base/time/time.h"
  #include "base/unguessable_token.h"
-@@ -294,6 +295,52 @@ class FreezingPolicyTest : public FreezingPolicyTest_BaseWithNoPage {
+@@ -309,6 +310,52 @@ class FreezingPolicyTest : public FreezingPolicyTest_BaseWithNoPage {
  
  // A page with no `CannotFreezeReason` that is alone in its browsing instance is
  // frozen when it has a freezing vote.

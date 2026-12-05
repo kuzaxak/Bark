@@ -1,16 +1,16 @@
 diff --git a/chrome/browser/ui/views/frame/browser_widget.h b/chrome/browser/ui/views/frame/browser_widget.h
-index d384a2c99a..98054677c1 100644
+index fb8f10ea07..1044feb204 100644
 --- a/chrome/browser/ui/views/frame/browser_widget.h
 +++ b/chrome/browser/ui/views/frame/browser_widget.h
-@@ -5,7 +5,15 @@
+@@ -5,8 +5,15 @@
  #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
  #define CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
  
 +#include <memory>
 +#include <vector>
 +
+ #include "base/callback_list.h"
  #include "base/memory/raw_ptr.h"
-+#include "base/callback_list.h"
 +#include "base/containers/span.h"
 +#include "base/memory/weak_ptr.h"
 +#include "components/split_tabs/split_tab_visual_data.h"
@@ -18,7 +18,7 @@ index d384a2c99a..98054677c1 100644
  #include "build/build_config.h"
  #include "content/public/browser/keyboard_event_processing_result.h"
  #include "ui/base/mojom/menu_source_type.mojom-forward.h"
-@@ -13,6 +21,7 @@
+@@ -14,6 +21,7 @@
  #include "ui/base/pointer/touch_ui_controller.h"
  #include "ui/views/context_menu_controller.h"
  #include "ui/views/widget/widget.h"
@@ -26,7 +26,7 @@ index d384a2c99a..98054677c1 100644
  
  #if BUILDFLAG(IS_CHROMEOS)
  #include <optional>
-@@ -22,6 +31,11 @@ class BrowserFrameView;
+@@ -23,6 +31,11 @@ class BrowserFrameView;
  class BrowserRootView;
  enum class BrowserThemeChangeType;
  class BrowserView;
@@ -38,7 +38,7 @@ index d384a2c99a..98054677c1 100644
  class BrowserNativeWidget;
  class SystemMenuModelBuilder;
  
-@@ -56,6 +70,7 @@ enum class TabDragKind {
+@@ -57,6 +70,7 @@ enum class TabDragKind {
  
  // This is a virtual interface that allows system specific browser widgets.
  class BrowserWidget : public views::Widget,
@@ -46,7 +46,7 @@ index d384a2c99a..98054677c1 100644
                        public views::ContextMenuController {
   public:
    explicit BrowserWidget(BrowserView* browser_view);
-@@ -74,6 +89,81 @@ class BrowserWidget : public views::Widget,
+@@ -75,6 +89,81 @@ class BrowserWidget : public views::Widget,
    // Initialize the frame (creates the underlying native window).
    void InitBrowserWidget();
  
@@ -128,7 +128,7 @@ index d384a2c99a..98054677c1 100644
    // Returns the FrameView of this frame.
    BrowserFrameView* GetFrameView() const;
  
-@@ -109,6 +199,9 @@ class BrowserWidget : public views::Widget,
+@@ -110,6 +199,9 @@ class BrowserWidget : public views::Widget,
    ui::ColorProviderKey::ThemeInitializerSupplier* GetCustomTheme()
        const override;
    void OnNativeWidgetWorkspaceChanged() override;
@@ -138,7 +138,7 @@ index d384a2c99a..98054677c1 100644
    void OnNativeWidgetDestroyed() override;
  
    // views::ContextMenuController:
-@@ -138,6 +231,29 @@ class BrowserWidget : public views::Widget,
+@@ -146,6 +238,29 @@ class BrowserWidget : public views::Widget,
    ui::ColorProviderKey GetColorProviderKey() const override;
  
   private:
@@ -168,7 +168,7 @@ index d384a2c99a..98054677c1 100644
    const ui::ThemeProvider* GetBaseThemeProvider() const;
  
    void OnTouchUiChanged();
-@@ -162,6 +278,37 @@ class BrowserWidget : public views::Widget,
+@@ -169,6 +284,37 @@ class BrowserWidget : public views::Widget,
    // profile.
    bool IsEnterpriseIsolatedModeBrowser() const;
  
@@ -206,7 +206,7 @@ index d384a2c99a..98054677c1 100644
    raw_ptr<BrowserNativeWidget> browser_native_widget_;
  
    // A weak reference to the root view associated with the window. We save a
-@@ -172,8 +319,12 @@ class BrowserWidget : public views::Widget,
+@@ -179,8 +325,12 @@ class BrowserWidget : public views::Widget,
    // A pointer to our FrameView as a BrowserFrameView.
    raw_ptr<BrowserFrameView> browser_frame_view_;
  
@@ -220,7 +220,7 @@ index d384a2c99a..98054677c1 100644
  
    std::unique_ptr<SystemMenuModelBuilder> menu_model_builder_;
  
-@@ -201,6 +352,8 @@ class BrowserWidget : public views::Widget,
+@@ -207,6 +357,8 @@ class BrowserWidget : public views::Widget,
  #if BUILDFLAG(IS_LINUX)
    bool tiled_ = false;
  #endif

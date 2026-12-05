@@ -1,8 +1,8 @@
 diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
-index 06bfcf5a90..ad994914fa 100644
+index e7bfa73b4d..782ea6eafe 100644
 --- a/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
-@@ -540,35 +540,26 @@ if (is_win) {
+@@ -540,37 +540,28 @@ if (is_win) {
      }
    }
  
@@ -22,7 +22,13 @@ index 06bfcf5a90..ad994914fa 100644
 +  }
  
 -    sources = [ "app/chrome_exe_main_mac.c" ]
--
++  mac_app_bundle("chrome_app") {
++    output_name = chrome_product_full_name
++    info_plist = "//bark/app/sdk_only-Info.plist"
++    sources = [ "//bark/app/bark_sdk_only_main.c" ]
+ 
+     configs -= [ "//build/config/sanitizers:alloc_token" ]
+ 
 -    deps = [
 -      "//base:compiler_specific",
 -      "//build:branding_buildflags",
@@ -37,18 +43,14 @@ index 06bfcf5a90..ad994914fa 100644
 -    # rule places before all shared libraries. The framework itself is copied
 -    # into the bundle by `:chrome_versioned_bundle_data` in `bundle_deps`.
 -    deps += [ ":chrome_framework+link_nested" ]
-+  mac_app_bundle("chrome_app") {
-+    output_name = chrome_product_full_name
-+    info_plist = "//bark/app/sdk_only-Info.plist"
-+    sources = [ "//bark/app/bark_sdk_only_main.c" ]
- 
+-
      bundle_deps = [
        ":chrome_app_strings_bundle_data",
 +      ":chrome_integrated_app_info_plist",
        ":chrome_resources",
        ":chrome_versioned_bundle_data",
      ]
-@@ -587,24 +578,6 @@ if (is_win) {
+@@ -589,24 +580,6 @@ if (is_win) {
        ldflags += [ "-Wl,-exported_symbols_list," +
                     rebase_path("app/app.exports", root_build_dir) ]
      }
@@ -73,7 +75,7 @@ index 06bfcf5a90..ad994914fa 100644
    }
  
    if (verify_dynamic_libraries) {
-@@ -621,12 +594,7 @@ if (is_win) {
+@@ -623,12 +596,7 @@ if (is_win) {
          rebase_path(inputs[0], root_out_dir),
          "--exact-match",
  
@@ -87,19 +89,19 @@ index 06bfcf5a90..ad994914fa 100644
          "--allow",
          "/usr/lib/libSystem.B.dylib",
        ]
-@@ -1339,6 +1307,7 @@ if (is_win) {
+@@ -1341,6 +1309,7 @@ if (is_win) {
  
      deps = [
        ":dependencies",
 +      "//bark:engine",
        "//build:chromeos_buildflags",
+       "//chrome/app:chrome_crash_user_streams",
        "//chrome/app:command_ids",
-       "//chrome/browser:chrome_browser_application_mac",
-@@ -1407,6 +1376,7 @@ if (is_win) {
+@@ -1410,6 +1379,7 @@ if (is_win) {
        ":optimization_guide_library",
        ":swiftshader_binaries",
        ":widevine_cdm_library",
 +      "//bark/browser/content_blocking:nook_adblock_library",
        "//chrome/browser/resources/media/mei_preload:component_bundle",
        "//chrome/browser/web_applications/isolated_web_apps/key_distribution/preload:component_bundle",
-       "//components/privacy_sandbox/privacy_sandbox_attestations/preload:component_bundle",
+     ]

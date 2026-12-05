@@ -1,10 +1,11 @@
 diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+index 070b8fd845..9f654b6d39 100644
 --- a/components/permissions/permission_request_manager.cc
 +++ b/components/permissions/permission_request_manager.cc
-@@ -466,6 +466,11 @@
+@@ -538,6 +538,11 @@ void PermissionRequestManager::FinalizeAndCancelRequest(
    request.Cancelled();
  }
-
+ 
 +bool PermissionRequestManager::HasPendingRequest(
 +    const PermissionRequest& request) const {
 +  return request_sources_map_.contains(request);
@@ -13,7 +14,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
  void PermissionRequestManager::QueueRequest(
      content::RenderFrameHost* source_frame,
      std::unique_ptr<PermissionRequest> request) {
-@@ -915,6 +920,11 @@
+@@ -988,6 +993,11 @@ content::WebContents* PermissionRequestManager::GetAssociatedWebContents() {
  }
  
  bool PermissionRequestManager::RecreateView() {
@@ -22,10 +23,10 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
 +          GetTabInterface(web_contents()))) {
 +    return false;
 +  }
-   const bool should_do_auto_response_for_testing =
-       (current_request_prompt_disposition_ ==
-        PermissionPromptDisposition::MAC_OS_PROMPT);
-@@ -930,7 +940,22 @@
+   // Check that a request is filed, and the surface is allowlisted or
+   // has an initiated permission prompt. If a flow model is not created even
+   // though a permission prompt has been requested, it will cause a crash.
+@@ -1000,7 +1010,22 @@ bool PermissionRequestManager::RecreateView() {
      }
      CalculateCurrentVariantForEmbeddedPrompt();
    }
@@ -49,7 +50,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
    if (!view_) {
      current_request_prompt_disposition_ =
          PermissionPromptDisposition::NONE_VISIBLE;
-@@ -1199,7 +1224,9 @@
+@@ -1267,7 +1292,9 @@ void PermissionRequestManager::ShowPrompt() {
    DCHECK(!web_contents()->HasUncommittedNavigationInPrimaryMainFrame());
    DCHECK(current_request_ui_to_use_);
  
@@ -60,7 +61,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
      NotifyPromptCreationFailedHiddenTab();
      return;
    }
-@@ -2020,7 +2047,8 @@
+@@ -2083,7 +2110,8 @@ void PermissionRequestManager::AdoptTabInterfaceIfNeeded(
    if (tab_insert_subscription_ || !tab_interface) {
      return;
    }
@@ -70,7 +71,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
    tab_insert_subscription_ = tab_interface->RegisterDidInsert(
        base::BindRepeating(&PermissionRequestManager::OnTabAttached,
                            weak_factory_.GetWeakPtr()));
-@@ -2032,6 +2060,11 @@
+@@ -2095,6 +2123,11 @@ void PermissionRequestManager::AdoptTabInterfaceIfNeeded(
  void PermissionRequestManager::RegisterTabSubscriptions(
      tabs::TabInterface* tab_interface) {
    tab_subscriptions_.clear();
@@ -82,7 +83,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
  
    tab_subscriptions_.push_back(tab_interface->RegisterDidActivate(
        base::BindRepeating(&PermissionRequestManager::OnTabActiveStatusChanged,
-@@ -2053,7 +2086,8 @@
+@@ -2116,7 +2149,8 @@ void PermissionRequestManager::OnTabActiveStatusChanged(
      bool is_active,
      tabs::TabInterface* tab_interface) {
    const bool prior_tab_is_active_ = tab_is_active_;
@@ -92,7 +93,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
    if (prior_tab_is_active_ != tab_is_active_) {
      OnTabActiveChanged();
    }
-@@ -2096,10 +2130,21 @@
+@@ -2159,10 +2193,21 @@ void PermissionRequestManager::OnTabWillDiscardContents(
  void PermissionRequestManager::OnTabAttached(
      tabs::TabInterface* tab_interface) {
    RegisterTabSubscriptions(tab_interface);
@@ -114,7 +115,7 @@ diff --git a/components/permissions/permission_request_manager.cc b/components/p
    if (!tab_is_active_) {
      if (view_) {
        switch (view_->GetTabSwitchingBehavior()) {
-@@ -2122,7 +2167,8 @@
+@@ -2185,7 +2230,8 @@ void PermissionRequestManager::OnTabActiveChanged() {
      return;
    }
  

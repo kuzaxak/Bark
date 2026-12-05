@@ -1,5 +1,5 @@
 diff --git a/content/public/browser/render_frame_host.h b/content/public/browser/render_frame_host.h
-index 64232afdb3..0536aa6086 100644
+index a68563a398..2ba48a62bd 100644
 --- a/content/public/browser/render_frame_host.h
 +++ b/content/public/browser/render_frame_host.h
 @@ -51,12 +51,12 @@
@@ -16,18 +16,7 @@ index 64232afdb3..0536aa6086 100644
  class SkBitmap;
  
  namespace network {
-@@ -1166,6 +1166,10 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
-   // during call to RenderFrameHostImpl::DidNavigate which happens after commit.
-   virtual bool IsErrorDocument() const = 0;
- 
-+  // Token for the currently committed document. Like IsErrorDocument(), this
-+  // must not be called on a speculative or pending-commit RenderFrameHost.
-+  virtual const blink::DocumentToken& GetDocumentToken() const = 0;
-+
-   // Return checked and weak references, respectively, to the current document
-   // in this RenderFrameHost, which will be no longer valid once the
-   // RenderFrameHost is deleted or navigates to another document.
-@@ -1216,6 +1220,14 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
+@@ -1245,6 +1245,14 @@ class CONTENT_EXPORT RenderFrameHost : public IPC::Listener {
    virtual std::vector<base::SafeRef<NavigationHandle>>
    GetPendingCommitCrossDocumentNavigations() const = 0;
  

@@ -1,18 +1,18 @@
 diff --git a/ui/views/controls/native/native_view_host.cc b/ui/views/controls/native/native_view_host.cc
-index 9a8c18843c..7bd612e614 100644
+index 1a7cb40087..9287e75933 100644
 --- a/ui/views/controls/native/native_view_host.cc
 +++ b/ui/views/controls/native/native_view_host.cc
 @@ -20,6 +20,7 @@
+ #include "ui/views/painter.h"
  #include "ui/views/view_utils.h"
- #include "ui/views/views_features.h"
  #include "ui/views/widget/widget.h"
 +#include "ui/views/view_tracker.h"
  
  namespace views {
  
-@@ -42,7 +43,10 @@ void NativeViewHost::Attach(gfx::NativeView native_view) {
-   DCHECK(native_view);
-   DCHECK(!native_view_);
+@@ -40,7 +41,10 @@ void NativeViewHost::Attach(gfx::NativeView native_view) {
+   CHECK(native_view, base::NotFatalUntil::M163);
+   CHECK(!native_view_, base::NotFatalUntil::M163);
    native_view_ = native_view;
 +  ViewTracker alive(this);
    native_wrapper_->AttachNativeView();
@@ -21,16 +21,7 @@ index 9a8c18843c..7bd612e614 100644
    InvalidateLayout();
    // The call to InvalidateLayout() triggers an async call to Layout(), which
    // updates the visibility of the NativeView. The call to Layout() only happens
-@@ -50,6 +54,8 @@ void NativeViewHost::Attach(gfx::NativeView native_view) {
-   // could be visible when |this| is not.
-   if (!IsDrawn()) {
-     native_wrapper_->HideWidget();
-+    if (!alive.view())
-+      return;
-   }
- 
-   Widget* widget = Widget::GetWidgetForNativeView(native_view);
-@@ -287,8 +293,11 @@ ui::Cursor NativeViewHost::GetCursor(const ui::MouseEvent& event) {
+@@ -276,8 +280,11 @@ ui::Cursor NativeViewHost::GetCursor(const ui::MouseEvent& event) {
  }
  
  void NativeViewHost::SetVisible(bool visible) {
@@ -42,17 +33,13 @@ index 9a8c18843c..7bd612e614 100644
    }
    View::SetVisible(visible);
  }
-@@ -329,6 +338,7 @@ gfx::Rect NativeViewHost::GetNativeViewClipRect() const {
+@@ -318,11 +325,16 @@ gfx::Rect NativeViewHost::GetNativeViewClipRect() const {
  }
  
  void NativeViewHost::Detach(bool destroyed) {
 +  ViewTracker alive(this);
    if (native_view_) {
      if (!destroyed) {
-       Widget* widget = Widget::GetWidgetForNativeView(native_view_);
-@@ -336,8 +346,12 @@ void NativeViewHost::Detach(bool destroyed) {
-         widget->SetNativeWindowProperty(kWidgetNativeViewHostKey, nullptr);
-       }
        ClearFocus();
 +      if (!alive.view())
 +        return;
