@@ -83,6 +83,7 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom-shared.h"
 #include "third_party/blink/public/mojom/webid/federated_request.mojom-shared.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #import "ui/base/cocoa/nsmenu_additions.h"
