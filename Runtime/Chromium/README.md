@@ -9,7 +9,7 @@ Pinned inputs:
 
 | Input | Revision |
 | --- | --- |
-| Chromium 158.0.8127.37 | `b8c2be851f62f6a394ec57955d7f31335d7cb6d4` |
+| Chromium 159.0.8154.58 | `dddaafb376caed960222ec039fe068737c3bb2db` |
 | depot_tools | `500126d6e351e4f0834b70f71b454ce5c3733c54` |
 
 `DEPS` at the Chromium revision owns dependency/toolchain pins. Do not update
@@ -21,8 +21,8 @@ macOS 15.8.2. On that Mac the update walk installed build 100 from its signed
 DMG and verified both the installed app and the build 101 reference copy.
 The Sparkle handoff still needs an ARM desktop with Accessibility and
 event-posting access. Bark pins the universal SDK 26.5 (25F70) for official builds on both
-architectures. Chromium 158 also defines an ARM-only toolchain. The signed
-156 results qualify those historical candidates. The 158 recipe still needs
+architectures. Chromium 159 also defines an ARM-only toolchain. The signed
+156 results qualify those historical candidates. The 159 recipe still needs
 its own native and notarized release qualification. See the [installed update walk](../../Tests/ChromiumUpdate/README.md).
 
 Keep upstream's engine compilation deployment default, `13.0`, distinct from
