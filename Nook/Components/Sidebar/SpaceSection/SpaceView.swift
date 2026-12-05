@@ -29,8 +29,6 @@ struct SpaceView: View {
     @Environment(\.nookSettings) private var nookSettings
     @ObservedObject private var dragSession = NookDragSessionManager.shared
     @State private var isNewTabHovering = false
-    @State private var isUserScrolling = false
-    @State private var showsScrollIndicator = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(spaceID: UUID, isActive: Bool, isSidebarHovered: Binding<Bool>) {
@@ -102,26 +100,7 @@ struct SpaceView: View {
         }
         }
         .contentMargins(.trailing, 0, for: .scrollIndicators)
-        // `.hidden` still shows a scroller when the system is set to always show them; `.never` does not.
-        .scrollIndicators(showsScrollIndicator && !windowState.isSidebarResizeHovered && NSScroller.preferredScrollerStyle == .overlay ? .visible : .never)
-        .onScrollPhaseChange { _, phase in
-            // Tracking alone (a finger resting on the pad) is not scrolling.
-            isUserScrolling = phase == .interacting || phase == .decelerating
-            if isUserScrolling { showsScrollIndicator = true }
-        }
-        .task(id: isUserScrolling) {
-            guard !isUserScrolling else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(650))
-                showsScrollIndicator = false
-            } catch {
-                // A new scroll cancels the pending hide.
-            }
-        }
-        .onDisappear {
-            isUserScrolling = false
-            showsScrollIndicator = false
-        }
+        .modifier(SidebarScrollIndicator())
         .contentShape(Rectangle())
         .frame(minWidth: 0, maxWidth: outerWidth, alignment: .leading)
     }
@@ -340,5 +319,35 @@ struct SpaceView: View {
         .onHoverTracking { hovering in
             withAnimation(NookDesign.Motion.quick) { isNewTabHovering = hovering }
         }
+    }
+}
+
+private struct SidebarScrollIndicator: ViewModifier {
+    @Environment(BrowserWindowState.self) private var windowState
+    @State private var isUserScrolling = false
+    @State private var showsScrollIndicator = false
+
+    func body(content: Content) -> some View {
+        content
+            // `.hidden` still shows a scroller when the system is set to always show them; `.never` does not.
+            .scrollIndicators(showsScrollIndicator && !windowState.isSidebarResizeHovered && NSScroller.preferredScrollerStyle == .overlay ? .visible : .never)
+            .onScrollPhaseChange { _, phase in
+                // Tracking alone (a finger resting on the pad) is not scrolling.
+                isUserScrolling = phase == .interacting || phase == .decelerating
+                if isUserScrolling { showsScrollIndicator = true }
+            }
+            .task(id: isUserScrolling) {
+                guard !isUserScrolling else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(650))
+                    showsScrollIndicator = false
+                } catch {
+                    // A new scroll cancels the pending hide.
+                }
+            }
+            .onDisappear {
+                isUserScrolling = false
+                showsScrollIndicator = false
+            }
     }
 }
