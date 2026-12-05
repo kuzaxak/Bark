@@ -6,7 +6,7 @@ The branch is `upgrade/chromium-159`. The comparison build is the signed Bark re
 
 - [x] 1.1 Select 159.0.8154.58 and source commit `dddaafb376caed960222ec039fe068737c3bb2db`, the 159 Early Stable build served to Intel and Apple Silicon Macs. No 159 Stable Channel Update existed on 2026-12-05.
 - [x] 1.2 Verify the two browser PGO objects and the V8 builtins profile against their storage checksums and pin the decompressed bytes. Parse the target DEPS with the pinned depot_tools and confirm the SDK 26.5 (25F70) configuration is unchanged. Recorded in `d64f3c91`.
-- [ ] 1.3 Move the pins to the 159 Stable promotion tag once Chrome Releases announces it. Repeat the patch check and the input refresh at that commit.
+- [ ] 1.3 Move the pins to the 159 Stable promotion tag once Chrome Releases announces it. Chromium Dash schedules the general 159 Stable release for 2026-12-08. Repeat the patch check and the input refresh at that commit.
 
 ## 2. Port the recipe
 
