@@ -124,6 +124,7 @@
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "bark/bridge/barc_runtime_startup.h"
+#include "chrome/browser/infobars/confirm_infobar_creation_allowlist.h"
 #include "chrome/browser/ui/views/infobars/confirm_infobar.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
@@ -250,8 +251,16 @@ std::optional<VaultSignIn> VaultSignInFor(content::RenderFrameHost* frame,
   return VaultSignIn{BARC_VAULT_USERNAME, {}};
 }
 
+}  // namespace
+
+namespace barc {
+
 class NativeBlockInfoBar final : public ConfirmInfoBarDelegate {
  public:
+  static std::unique_ptr<ConfirmInfoBar> Create(base::RepeatingClosure continue_request) {
+    return ConfirmInfoBar::Create(ConfirmInfoBarCreationAllowlist::GetPassKey(),
+        std::make_unique<NativeBlockInfoBar>(std::move(continue_request)));
+  }
   explicit NativeBlockInfoBar(base::RepeatingClosure continue_request)
       : continue_request_(std::move(continue_request)) {}
   InfoBarIdentifier GetIdentifier() const override {
@@ -281,6 +290,10 @@ class NativeBlockInfoBar final : public ConfirmInfoBarDelegate {
  private:
   const base::RepeatingClosure continue_request_;
 };
+
+}  // namespace barc
+
+namespace {
 
 class TabObservation;
 using Observations = std::map<uint64_t, std::shared_ptr<TabObservation>>;
@@ -920,7 +933,7 @@ class TabObservation : public content::WebContentsObserver,
     if (!NativeBlockCurrent(navigation, url)) return;
     auto* manager = infobars::ContentInfoBarManager::FromWebContents(web_contents());
     if (!manager) return;
-    manager->AddInfoBar(ConfirmInfoBar::Create(std::make_unique<NativeBlockInfoBar>(
+    manager->AddInfoBar(barc::NativeBlockInfoBar::Create(
         base::BindRepeating([](std::weak_ptr<TabObservation> weak,
                               int64_t navigation, GURL url) {
           auto self = weak.lock();
@@ -930,7 +943,7 @@ class TabObservation : public content::WebContentsObserver,
           if (!owner->IsSelectedForNativeWindow() ||
               owner->GetTabStripModel()->GetActiveTab() != tab) return;
           self->Emit(BARC_TAB_CONTINUE_NATIVE_BLOCK, 0, 0, &url);
-        }, weak_from_this(), navigation, url))), true);
+        }, weak_from_this(), navigation, url)), true);
   }
   bool EnablePeek(int capability) {
     if (!active_ || closing_) return false;

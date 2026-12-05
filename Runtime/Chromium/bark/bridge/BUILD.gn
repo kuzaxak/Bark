@@ -47,6 +47,7 @@ source_set("bridge") {
     "//chrome/browser/ui/webui/certificate_viewer",
     "//chrome/browser/devtools",
     "//chrome/browser/extensions",
+    "//chrome/browser/infobars",
     "//chrome/browser/lifetime",
     "//chrome/browser/password_manager",
     "//chrome/browser/profiles:profile",

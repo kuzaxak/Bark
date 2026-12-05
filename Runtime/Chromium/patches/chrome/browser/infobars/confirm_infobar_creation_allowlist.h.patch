@@ -1,0 +1,23 @@
+diff --git a/chrome/browser/infobars/confirm_infobar_creation_allowlist.h b/chrome/browser/infobars/confirm_infobar_creation_allowlist.h
+index 045ea12..1c4cc0e 100644
+--- a/chrome/browser/infobars/confirm_infobar_creation_allowlist.h
++++ b/chrome/browser/infobars/confirm_infobar_creation_allowlist.h
+@@ -10,6 +10,10 @@
+ #include "base/types/pass_key.h"
+ #include "net/cert/cert_status_flags.h"
+ 
++namespace barc {
++class NativeBlockInfoBar;
++}
++
+ namespace content {
+ class WebContents;
+ }
+@@ -66,6 +70,7 @@ class ConfirmInfoBarCreationAllowlist {
+   // Permanent Architectural Exceptions:
+   friend class DevToolsWindow;
+   friend class GlobalConfirmInfoBar;
++  friend class barc::NativeBlockInfoBar;
+ 
+   // TODO(https://crbug.com/567121669): Remove the burndown lists below and
+   // GetPassKeyForMigration() once all desktop infobars are migrated to
