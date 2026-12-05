@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm b/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
-index 299294b..24d188d 100644
+index d60c087..ff46598 100644
 --- a/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
 +++ b/chrome/browser/ui/cocoa/chrome_command_dispatcher_delegate.mm
 @@ -8,6 +8,7 @@
@@ -54,7 +54,7 @@ index 299294b..24d188d 100644
  @implementation ChromeCommandDispatcherDelegate
  
  - (BOOL)eventHandledByViewsFocusManager:(NSEvent*)event
-@@ -96,6 +134,23 @@ - (BOOL)eventHandledByViewsFocusManager:(NSEvent*)event
+@@ -96,6 +134,22 @@ - (BOOL)eventHandledByViewsFocusManager:(NSEvent*)event
    // By not passing the event to AppKit, we do lose out on the brief
    // highlighting of the NSMenu.
    CommandForKeyEventResult result = CommandForKeyEvent(event);
@@ -65,10 +65,9 @@ index 299294b..24d188d 100644
 +        remote_cocoa::NativeWidgetNSWindowBridge::GetFromNSWindow(window);
 +    bool reserved = false;
 +    if (bridge) {
-+      bridge->host()->WillExecuteCommand(result.chrome_command,
-+                                         WindowOpenDisposition::kCurrentTab,
-+                                         /*is_before_first_responder=*/true,
-+                                         &reserved);
++      bridge->host()->WillExecuteCommand(
++          result.chrome_command, ui::mojom::WindowOpenDisposition::kCurrentTab,
++          /*is_before_first_responder=*/true, &reserved);
 +    }
 +    if (!reserved) {
 +      return ui::PerformKeyEquivalentResult::kUnhandled;
@@ -78,7 +77,7 @@ index 299294b..24d188d 100644
    // Ignore new tab/window events if |event| is a key repeat to prevent
    // users from accidentally opening too many empty tabs or windows.
    if (event.isARepeat && (result.chrome_command == IDC_NEW_TAB ||
-@@ -157,6 +212,13 @@ - (BOOL)eventHandledByViewsFocusManager:(NSEvent*)event
+@@ -157,6 +211,13 @@ - (BOOL)eventHandledByViewsFocusManager:(NSEvent*)event
      result.from_main_menu = false;
    }
  

@@ -18,7 +18,6 @@
 #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
 #include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
 #import "ui/base/cocoa/window_size_constants.h"
-#include "ui/base/window_open_disposition.h"
 
 @interface NSWindow (BarkPrivateAppKit)
 + (Class)frameViewClassForStyleMask:(NSUInteger)style_mask;
@@ -137,7 +136,7 @@ void BarkNativeWidgetMac::ValidateUserInterfaceItem(
 
 bool BarkNativeWidgetMac::WillExecuteCommand(
     int32_t command,
-    WindowOpenDisposition window_open_disposition,
+    ui::mojom::WindowOpenDisposition window_open_disposition,
     bool is_before_first_responder) {
   auto* browser = SelectedBrowser();
   if (!browser || !HostWindowOffersCommand(command)) {
@@ -160,7 +159,7 @@ bool BarkNativeWidgetMac::WillExecuteCommand(
 
 bool BarkNativeWidgetMac::ExecuteCommand(
     int32_t command,
-    WindowOpenDisposition window_open_disposition,
+    ui::mojom::WindowOpenDisposition window_open_disposition,
     bool is_before_first_responder) {
   if (!WillExecuteCommand(command, window_open_disposition,
                           is_before_first_responder)) {
