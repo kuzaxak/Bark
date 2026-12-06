@@ -12,7 +12,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts/runner/promote-bark-2.sh"
 HEADERS = Path("Packages/BarkEngine/BarkEngine.xcframework/macos-arm64_x86_64/Headers/BarcChromium")
-CHROMIUM = "159.0.8154.58"
+CHROMIUM = "159.0.8154.59"
 TRANSITION = ("appcast.xml", "Nook-1.5.5-universal.dmg")
 NOTES = "Bark 2.0.1 fixes zoom in Peek.\n\n### Fixed\n\n- Zoom shortcuts zoom the page shown in Peek"
 CHANGELOG = f"# Changelog\n\n## 2.0.1\n\n{NOTES}\n\n## 2.0.0\n\nBark 2.0.0 moves web pages to Chromium 158.\n"

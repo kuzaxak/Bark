@@ -9,7 +9,7 @@ Pinned inputs:
 
 | Input | Revision |
 | --- | --- |
-| Chromium 159.0.8154.58 | `dddaafb376caed960222ec039fe068737c3bb2db` |
+| Chromium 159.0.8154.59 | `feb46ee808abee961e9321277b70b55697d3f8ad` |
 | depot_tools | `500126d6e351e4f0834b70f71b454ce5c3733c54` |
 
 `DEPS` at the Chromium revision owns dependency/toolchain pins. Do not update
