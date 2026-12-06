@@ -25,13 +25,14 @@ LEFTOVERS = {'bark/browser/content_blocking/nook_adblock/libnook_adblock.dylib',
              'bark/browser/content_blocking/nook_adblock/libnook_adblock.a'}
 
 
-def check_pin(src):
+def check_pin(src, recipe=HERE):
+    pin = json.loads((recipe / 'PINS.json').read_text())['chromium']
     head = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
-    if head != PINS['chromium']:
-        raise ValueError(f'Chromium HEAD is {head}, recipe pins {PINS["chromium"]}')
+    if head != pin:
+        raise ValueError(f'Chromium HEAD is {head}, recipe pins {pin}')
     version = dict(line.split('=') for line in (src / 'chrome/VERSION').read_text().split())
     built = '{MAJOR}.{MINOR}.{BUILD}.{PATCH}'.format(**version)
-    pinned = (HERE / 'CHROMIUM_VERSION').read_text().strip()
+    pinned = (recipe / 'CHROMIUM_VERSION').read_text().strip()
     if built != pinned:
         raise ValueError(f'checkout is Chromium {built}, the recipe pins {pinned}')
 

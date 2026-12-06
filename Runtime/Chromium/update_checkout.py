@@ -1,4 +1,5 @@
 """Advance the Bark overlay in a pinned Chromium checkout with its build outputs in place."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -151,7 +152,8 @@ def advance(src, previous, current, dry_run=False):
             raise ValueError("Updated checkout differs from the recipe: " + ", ".join(sorted(remaining)))
 
 
-def update_from_revision(src, revision, dry_run):
+@contextmanager
+def recipe_snapshot(revision):
     repo = HERE.parents[1]
     rev = subprocess.check_output(["git", "-C", repo, "rev-parse", "--verify", "--end-of-options",
                                    revision + "^{commit}"], text=True).strip()
@@ -162,7 +164,11 @@ def update_from_revision(src, revision, dry_run):
             subprocess.run(["git", "-C", repo, "archive", rev], stdout=archive, check=True)
             archive.seek(0)
             subprocess.run(["/usr/bin/tar", "-xf", "-", "-C", snapshot], stdin=archive, check=True)
-        previous = snapshot / "Runtime/Chromium"
+        yield rev, snapshot / "Runtime/Chromium"
+
+
+def update_from_revision(src, revision, dry_run):
+    with recipe_snapshot(revision) as (_, previous):
         pins = json.loads((previous / "PINS.json").read_text())
         if (any(pins[key] != PINS[key] for key in ("chromium", "depot_tools"))
                 or (previous / "checkout.gclient").read_bytes() != (HERE / "checkout.gclient").read_bytes()):
