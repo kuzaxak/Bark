@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 sys.dont_write_bytecode = True
-from replay_gate import HERE, MOUNTS, PATCHES, PINS, check_pin, temporary_index
+from replay_gate import HERE, MOUNTS, PATCHES, PINS, check_pin, differences, load_recipe, temporary_index
 
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
@@ -24,6 +24,9 @@ ORIGINS = {
     "depot_tools": "https://chromium.googlesource.com/chromium/tools/depot_tools.git",
 }
 TARGETS = ("chrome", "chrome/installer/mac", "bark_browser_tests")
+PREPARE_MARKER = ".bark-engine-preparing"
+ADVANCE_MARKER = ".bark-engine-advancing"
+ADVANCE_PHASES = ("restore", "checkout", "sync", "apply")
 
 
 def run(command, cwd=REPO, env=None, dry_run=False):
@@ -225,7 +228,7 @@ def verify_gclient(checkout, required=True):
 def prepare(checkout, depot_tools, env, args):
     src = checkout / "src"
     gclient = verify_gclient(checkout, required=False)
-    marker = checkout / ".bark-engine-preparing"
+    marker = checkout / PREPARE_MARKER
     if not args.resume and any(p.exists() or p.is_symlink() for p in (src, gclient, depot_tools)):
         raise ValueError("prepare expects a new checkout and depot_tools. Use --resume for existing paths")
     budget()
@@ -250,9 +253,7 @@ def prepare(checkout, depot_tools, env, args):
         if not gclient.exists():
             install_generated(HERE / "checkout.gclient", gclient)
     run([depot_tools / "ensure_bootstrap"], checkout, env, args.dry_run)
-    run([depot_tools / "gclient", "sync", "--no-history", "--nohooks",
-         "--revision", f"src@{PINS['chromium']}", "--jobs", args.jobs], checkout, env, args.dry_run)
-    run([depot_tools / "gclient", "runhooks", "--jobs", args.jobs], checkout, env, args.dry_run)
+    sync_dependencies(checkout, depot_tools, env, args.jobs, args.dry_run)
     if args.dry_run:
         patches(src, "--check", dry_run=True)
         print("Then copy Bark's trees, apply the patches and verify the replay.")
@@ -272,10 +273,224 @@ def update(checkout, depot_tools, env, args):
     repository(depot_tools, "depot_tools", create=False, dry_run=True)
     check_pin(src)
     budget()
-    marker = checkout / ".bark-engine-preparing"
+    marker = checkout / PREPARE_MARKER
     if marker.exists() or marker.is_symlink():
         raise ValueError("Finish the interrupted prepare before updating its recipe")
     update_from_revision(src, args.from_revision, args.dry_run)
+
+
+def sync_dependencies(checkout, depot_tools, env, jobs, dry_run):
+    run([depot_tools / "gclient", "sync", "--no-history", "--nohooks",
+         "--revision", f"src@{PINS['chromium']}", "--jobs", jobs], checkout, env, dry_run)
+    run([depot_tools / "gclient", "runhooks", "--jobs", jobs], checkout, env, dry_run)
+
+
+def recipe_upstream(recipe):
+    pins = json.loads((recipe / "PINS.json").read_text())
+    return (pins["chromium"], (recipe / "CHROMIUM_VERSION").read_text().strip(),
+            pins["depot_tools"], (recipe / "checkout.gclient").read_bytes())
+
+
+def chromium_branch(version):
+    return version.split(".")[:3]
+
+
+def recipe_files(recipe):
+    mounts = [path.relative_to(recipe).as_posix() for name in MOUNTS
+              for path in sorted((recipe / name).rglob("*")) if path.is_file()]
+    patched = [patch.relative_to(recipe / "patches").as_posix().removesuffix(".patch")
+               for patch in sorted((recipe / "patches").rglob("*.patch"))]
+    return mounts, patched
+
+
+def file_state(path):
+    return [sha256(path.read_bytes()).hexdigest(), os.access(path, os.X_OK)]
+
+
+def read_advance(marker):
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise ValueError(f"{marker}: expected a local advance marker")
+    return json.loads(marker.read_text()) if marker.exists() else None
+
+
+def record_advance(marker, state):
+    with tempfile.TemporaryDirectory(dir=marker.parent) as scratch:
+        staged = Path(scratch) / marker.name
+        with staged.open("w") as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        staged.replace(marker)
+
+
+def refuse_unfinished_advance(checkout):
+    state = read_advance(checkout / ADVANCE_MARKER)
+    if state:
+        raise ValueError(f"{checkout}: the advance from {state['from']} to Chromium {state['chromium']} is "
+                         f"unfinished. Repeat build_engine.py advance --from-revision {state['from']} to finish it")
+
+
+def require_idle_outputs(src):
+    # Siso holds an flock on .siso_lock for the whole build.
+    for lock in sorted((src / "out").glob("*/.siso_lock")):
+        descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError(f"{lock.parent}: a build is running. Wait for it to finish") from error
+        finally:
+            os.close(descriptor)
+
+
+def verify_previous_recipe(src, previous):
+    if git(src, "rev-parse", "--show-toplevel", required=False) != str(src):
+        raise ValueError(f"{src}: missing prepared Chromium checkout")
+    check_pin(src, previous)
+    if git(src, "diff", "--cached", "--name-only", "HEAD"):
+        raise ValueError(f"{src}: preserve staged changes before advancing")
+    with temporary_index(src) as index_git:
+        load_recipe(index_git, previous)
+        changes = differences(index_git)
+    if changes:
+        raise ValueError(f"{src}: differs from the starting recipe: {', '.join(sorted(changes))}")
+    mounts, patched = recipe_files(previous)
+    for name in MOUNTS:
+        for path in sorted((src / name).rglob("*")):
+            if (path.is_symlink() or not path.is_dir()) and path.relative_to(src).as_posix() not in mounts:
+                raise ValueError(f"{path}: not part of the starting recipe. Move it aside before advancing")
+    return {name: [*file_state(src / name), (src / name).stat().st_mtime_ns] for name in (*mounts, *patched)}
+
+
+def restore_upstream(src, previous, dry_run):
+    from update_checkout import advance as move_recipe
+
+    check_pin(src, previous)
+    if dry_run:
+        mounts, patched = recipe_files(previous)
+        print(f"{src}: would restore {len(patched)} patched Chromium files and remove {len(mounts)} mounted files")
+        return
+    with tempfile.TemporaryDirectory(prefix="bark-no-recipe-") as directory:
+        upstream = Path(directory)
+        for folder in (*MOUNTS, "patches"):
+            (upstream / folder).mkdir()
+        move_recipe(src, previous, upstream)
+    for name in MOUNTS:
+        for directory, _, _ in os.walk(src / name, topdown=False):
+            if not os.listdir(directory):
+                os.rmdir(directory)
+    if not pristine(src):
+        raise ValueError(f"{src}: changes remain after removing the starting recipe")
+
+
+def checkout_chromium(src, dry_run):
+    pin = PINS["chromium"]
+    fetch = ["git", "-C", src, "-c", "protocol.version=2", "fetch", "--depth=1", "--no-tags", "origin", pin]
+    switch = ["git", "-C", src, "checkout", "--detach", pin]
+    if dry_run:
+        run(fetch, dry_run=True)
+        run(switch, dry_run=True)
+        return
+    if not pristine(src):
+        raise ValueError(f"{src}: an interrupted Git checkout left changes. See the advance section of the README")
+    if git(src, "rev-parse", "--verify", "HEAD") != pin:
+        if git(src, "cat-file", "-e", f"{pin}^{{commit}}", required=False) is None:
+            run(fetch)
+        run(switch)
+    check_pin(src, HERE)
+
+
+def sync_advanced(checkout, depot_tools, env, jobs, dry_run):
+    src = checkout / "src"
+    if not dry_run:
+        check_pin(src, HERE)
+        if not pristine(src):
+            raise ValueError(f"{src}: expected the new Chromium tree without changes before dependency sync")
+    sync_dependencies(checkout, depot_tools, env, jobs, dry_run)
+    if not dry_run:
+        check_pin(src, HERE)
+        if not pristine(src):
+            raise ValueError(f"{src}: dependency setup left working-tree changes")
+
+
+def apply_advanced(checkout, dry_run):
+    src = checkout / "src"
+    marker = checkout / PREPARE_MARKER
+    if dry_run:
+        mounts, recipe_patches = preparation_inputs()
+        print(f"{src}: would mount {len(mounts)} files, apply {len(recipe_patches)} patches and verify the whole tree")
+        return
+    if marker.exists() or marker.is_symlink() or pristine(src):
+        apply_recipe(src, marker)
+    else:
+        replay(src)
+
+
+def settle_times(src, times):
+    # Ninja and Siso rebuild from modification times, and apply_recipe copies
+    # each mounted file with the time of its Bark source.
+    mounts, patched = recipe_files(HERE)
+    for name in (*mounts, *patched):
+        path = src / name
+        previous = times.get(name)
+        if previous and previous[:2] == file_state(path):
+            os.utime(path, ns=(path.stat().st_atime_ns, previous[2]))
+        elif name in mounts:
+            os.utime(path)
+
+
+def advance_checkout(checkout, depot_tools, env, previous, revision, jobs, dry_run):
+    src = checkout / "src"
+    old_pin, old_version, old_tools, old_gclient = recipe_upstream(previous)
+    pin, version, tools, gclient = recipe_upstream(HERE)
+    if old_pin == pin:
+        raise ValueError(f"The starting recipe already pins Chromium {pin}. Use update for recipe changes")
+    if chromium_branch(old_version) != chromium_branch(version):
+        raise ValueError(f"Chromium {old_version} and {version} are on different branches. "
+                         "Prepare a fresh checkout for the new branch")
+    if (old_tools, old_gclient) != (tools, gclient):
+        raise ValueError("advance keeps the depot_tools pin and gclient configuration. "
+                         "Prepare a fresh checkout to change them")
+    verify_gclient(checkout)
+    repository(depot_tools, "depot_tools", create=False, dry_run=True)
+    budget()
+    require_idle_outputs(src)
+    marker = checkout / ADVANCE_MARKER
+    state = read_advance(marker)
+    if state is None:
+        if (checkout / PREPARE_MARKER).exists() or (checkout / PREPARE_MARKER).is_symlink():
+            raise ValueError("Finish the interrupted prepare before advancing")
+        state = {"from": revision, "chromium": pin, "phase": ADVANCE_PHASES[0],
+                 "times": verify_previous_recipe(src, previous)}
+        if not dry_run:
+            record_advance(marker, state)
+    elif (state["from"], state["chromium"]) != (revision, pin):
+        refuse_unfinished_advance(checkout)
+    else:
+        print(f"{checkout}: {'would resume' if dry_run else 'resuming'} the advance at its {state['phase']} phase")
+    steps = {
+        "restore": lambda: restore_upstream(src, previous, dry_run),
+        "checkout": lambda: checkout_chromium(src, dry_run),
+        "sync": lambda: sync_advanced(checkout, depot_tools, env, jobs, dry_run),
+        "apply": lambda: apply_advanced(checkout, dry_run),
+    }
+    for phase in ADVANCE_PHASES[ADVANCE_PHASES.index(state["phase"]):]:
+        if not dry_run and phase != state["phase"]:
+            state["phase"] = phase
+            record_advance(marker, state)
+        steps[phase]()
+    if dry_run:
+        print(f"{src}: would keep {src / 'out'} and the times of files whose bytes stay the same")
+        return
+    settle_times(src, state["times"])
+    marker.unlink()
+    print(f"{src}: advanced to Chromium {version}")
+
+
+def advance(checkout, depot_tools, env, args):
+    from update_checkout import recipe_snapshot
+
+    with recipe_snapshot(args.from_revision) as (revision, previous):
+        advance_checkout(checkout, depot_tools, env, previous, revision, args.jobs, args.dry_run)
 
 
 def install_generated(source, destination):
@@ -479,7 +694,7 @@ def build(checkout, depot_tools, env, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare", "update", "check", "build"))
+    parser.add_argument("action", choices=("prepare", "update", "advance", "check", "build"))
     parser.add_argument("--checkout", type=Path, required=True, help="gclient root containing src/")
     parser.add_argument("--depot-tools", type=Path, help="defaults to depot_tools beside the gclient root")
     parser.add_argument("--official", action="store_true", help="build with the pinned macOS SDK and Chromium PGO profile")
@@ -487,12 +702,12 @@ def main():
                         help="use this macOS SDK with the selected Xcode tools for an official engine build")
     parser.add_argument("--arch", choices=("x64", "arm64"), help="build architecture (defaults to native hardware)")
     parser.add_argument("--jobs", type=int, choices=range(1, 9), default=8, metavar="1..8")
-    parser.add_argument("--from-revision", help="Bark commit previously applied to this checkout (for update)")
+    parser.add_argument("--from-revision", help="Bark commit previously applied to this checkout (for update and advance)")
     parser.add_argument("--resume", action="store_true", help="allow an existing pinned checkout during prepare")
     parser.add_argument("--dry-run", action="store_true", help="check existing inputs and print commands without writing")
     args = parser.parse_args()
-    if bool(args.from_revision) != (args.action == "update"):
-        parser.error("update requires --from-revision and only update accepts it")
+    if bool(args.from_revision) != (args.action in ("update", "advance")):
+        parser.error("update and advance require --from-revision and only they accept it")
     if (args.arch is not None or args.official) and args.action != "build":
         parser.error("--arch and --official select the configuration for build")
     if args.macos_sdk is not None and not args.official:
@@ -506,6 +721,8 @@ def main():
     if checkout == depot_tools or checkout in depot_tools.parents or depot_tools in checkout.parents:
         parser.error("checkout and depot_tools must be separate directories")
     env = engine_env(depot_tools, args.jobs)
+    if args.action != "advance":
+        refuse_unfinished_advance(checkout)
 
     if args.action == "check":
         verify_gclient(checkout)
@@ -513,7 +730,7 @@ def main():
         repository(depot_tools, "depot_tools", create=False, dry_run=True)
         replay(checkout / "src")
         return
-    action = {"prepare": prepare, "update": update, "build": build}[args.action]
+    action = {"prepare": prepare, "update": update, "advance": advance, "build": build}[args.action]
     if args.dry_run:
         action(checkout, depot_tools, env, args)
         return

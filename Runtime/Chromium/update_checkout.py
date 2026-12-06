@@ -172,5 +172,6 @@ def update_from_revision(src, revision, dry_run):
         pins = json.loads((previous / "PINS.json").read_text())
         if (any(pins[key] != PINS[key] for key in ("chromium", "depot_tools"))
                 or (previous / "checkout.gclient").read_bytes() != (HERE / "checkout.gclient").read_bytes()):
-            raise ValueError("The starting recipe uses different Chromium, depot_tools or dependency pins")
+            raise ValueError("The starting recipe uses different Chromium, depot_tools or dependency pins. "
+                             "Use advance for a newer Chromium tag on the same branch, otherwise prepare a fresh checkout")
         advance(src, previous, HERE, dry_run)
