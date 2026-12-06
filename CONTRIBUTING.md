@@ -446,7 +446,9 @@ trusted `nook-release` Mac builds both architectures, including the ARM64
 cross-build. It uses the pinned macOS SDK, Chromium's release compiler and
 architecture-specific browser PGO profiles. Optional repository variables
 `BARK_CHROMIUM_CHECKOUT`, `BARK_MACOS_SDK` and `BARK_ENGINE_JOBS` select the
-existing checkout, SDK and parallel job count on that runner.
+existing checkout, SDK and parallel job count on that runner. When the pinned
+Chromium tag moves within its branch, the runner advances that checkout and
+keeps its build outputs.
 
 The runner retains the Chromium source, Ninja outputs and verified SDKs across
 attempts. GitHub Actions caches only the finished SDK pair and its metadata under

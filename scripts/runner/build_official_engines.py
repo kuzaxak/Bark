@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[2]
 RECIPE = REPO / "Runtime/Chromium"
 sys.path[:0] = [str(RECIPE), str(REPO / "scripts")]
 
-from build_engine import engine_args, official_sdk, preparation_inputs, recipe_digest
+from build_engine import chromium_branch, engine_args, official_sdk, preparation_inputs, recipe_digest
 from chromium_sdk_layout import artifact_directory, native_architecture, read_pin
 from official_provenance import recipe_inputs
 from publish_chromium_sdk import verified_digest, verify_official_sdk
@@ -89,6 +89,13 @@ def write_state(path, data):
         staged.replace(path)
 
 
+def recipe_chromium(revision=None):
+    if revision is None:
+        return PINS["chromium"], (RECIPE / "CHROMIUM_VERSION").read_text().strip()
+    pins = json.loads(capture("git", "show", f"{revision}:Runtime/Chromium/PINS.json"))
+    return pins["chromium"], capture("git", "show", f"{revision}:Runtime/Chromium/CHROMIUM_VERSION")
+
+
 def prepare_checkout(checkout, revision, overlay_digest, jobs):
     checkout.mkdir(parents=True, exist_ok=True)
     path = checkout / ".bark-runner-recipe.json"
@@ -96,16 +103,20 @@ def prepare_checkout(checkout, revision, overlay_digest, jobs):
     applied = state.get("applied")
     pending = state.get("pending")
     desired = {"revision": revision, "overlay": overlay_digest}
-    if pending and pending["overlay"] != overlay_digest:
+    chromium = recipe_chromium()
+    if pending and (pending["overlay"] != overlay_digest or recipe_chromium(pending["revision"]) != chromium):
         raise ValueError(f"{checkout}: finish the interrupted preparation for {pending['revision']} "
                          "before advancing to a different recipe")
-    if applied and applied["overlay"] == overlay_digest:
+    applied_chromium = applied and recipe_chromium(applied["revision"])
+    if applied and applied["overlay"] == overlay_digest and applied_chromium == chromium:
         print(f"Reusing the prepared Chromium checkout at {checkout}", flush=True)
         return
 
     write_state(path, {"applied": applied, "pending": desired})
     if applied:
-        run(sys.executable, "-B", BUILD, "update", "--checkout", checkout,
+        same_branch = chromium_branch(applied_chromium[1]) == chromium_branch(chromium[1])
+        action = "advance" if applied_chromium[0] != chromium[0] and same_branch else "update"
+        run(sys.executable, "-B", BUILD, action, "--checkout", checkout,
             "--from-revision", applied["revision"], "--jobs", jobs)
     else:
         run(sys.executable, "-B", BUILD, "prepare", "--resume", "--checkout", checkout, "--jobs", jobs)
