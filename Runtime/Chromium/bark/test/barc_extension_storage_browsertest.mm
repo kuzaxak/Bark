@@ -6,6 +6,7 @@
 #include "bark/bridge/barc_bridge_functions.h"
 #include "bark/bridge/barc_profiles.h"
 #include "bark/browser/ui/bark_window_host.h"
+#include "bark/test/bark_host_test_support.h"
 
 #include <array>
 #include <memory>
@@ -34,12 +35,14 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/core/common/policy_map.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/policy/policy_constants.h"
+#include "components/prefs/pref_service.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/web_contents.h"
@@ -192,11 +195,13 @@ class BarcExtensionStorageBrowserTest : public InProcessBrowserTest {
     NSView* page = (__bridge NSView*)barc_tab_native_view(
         id, tab ? tab : barc_window_tab_at(id, 0));
     ASSERT_NE(nil, page);
-    for (NSView* mounted in root.subviews) {
-      [mounted removeFromSuperview];
+    for (NSView* mounted in [root.subviews copy]) {
+      if (mounted != page) {
+        [mounted removeFromSuperview];
+      }
     }
-    page.frame = root.bounds;
-    [root addSubview:page];
+    bark::test::PlacePage(root, page, root.bounds,
+                          NSViewWidthSizable | NSViewHeightSizable);
   }
 
   void InstallBoth(extensions::TestExtensionDir& dir,
@@ -430,6 +435,11 @@ IN_PROC_BROWSER_TEST_F(BarcNativeExtensionActionsBrowserTest,
     extensions::ChromeTestExtensionLoader loader(profile);
     return loader.LoadExtension(dir.UnpackedPath());
   };
+  // Chromium pins a newly installed extension by default; this test pins in
+  // each profile itself.
+  for (auto* profile : {work->GetProfile(), personal->GetProfile()}) {
+    profile->GetPrefs()->SetBoolean(prefs::kExtensionsPinnedByDefault, false);
+  }
   auto extension = load(work->GetProfile());
   ASSERT_TRUE(extension);
   auto other = load(personal->GetProfile());
@@ -893,7 +903,13 @@ IN_PROC_BROWSER_TEST_F(
   views::AnyWidgetObserver no_reparented_ui(
       views::test::AnyWidgetTestPasskey{});
   no_reparented_ui.set_initialized_callback(
-      base::BindLambdaForTesting([&](views::Widget*) { ++created; }));
+      base::BindLambdaForTesting([&](views::Widget* widget) {
+        // Selecting Work shows its own disabled-extension error; only an
+        // install prompt here would be the reparented one.
+        if (widget->GetName() == "ExtensionInstallDialogView") {
+          ++created;
+        }
+      }));
   pending->ShowDialog(
       finished.GetCallback(), high.get(), nullptr,
       base::BindLambdaForTesting(
