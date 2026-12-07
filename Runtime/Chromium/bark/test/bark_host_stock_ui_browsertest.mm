@@ -26,6 +26,7 @@
 #include "chrome/browser/devtools/devtools_window_testing.h"
 #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
 #include "chrome/browser/extensions/extension_uninstall_dialog.h"
+#include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/profiles/profile.h"
@@ -50,6 +51,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/crx_file/crx_verifier.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/field_types.h"
@@ -75,6 +77,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/sandboxed_unpacker.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extensions_client.h"
 #include "extensions/common/switches.h"
@@ -1099,6 +1102,10 @@ class BarkHostWebStoreBrowserTest : public BarkHostExtensionDialogBrowserTest {
     command_line->AppendSwitchASCII(extensions::switches::kAppsGalleryURL,
                                     "http://www.example.com/");
   }
+  void SetUpOnMainThread() override {
+    BarkHostExtensionDialogBrowserTest::SetUpOnMainThread();
+    host_resolver()->AddRule("www.example.com", "127.0.0.1");
+  }
 
  protected:
   static constexpr char kExtensionId[] = "enfkhcelefdadlmkffamgdlgplcionje";
@@ -1110,7 +1117,6 @@ class BarkHostWebStoreBrowserTest : public BarkHostExtensionDialogBrowserTest {
   }
 
   void StartStore() {
-    host_resolver()->AddRule("www.example.com", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
     auto* command_line = base::CommandLine::ForCurrentProcess();
     command_line->AppendSwitchASCII(switches::kAppsGalleryUpdateURL,
@@ -1158,6 +1164,11 @@ class BarkHostWebStoreBrowserTest : public BarkHostExtensionDialogBrowserTest {
         $1, () => resolve(chrome.runtime.lastError?.message ?? 'installed')))
     )", kExtensionId));
   }
+
+ private:
+  extensions::SandboxedUnpacker::ScopedVerifierFormatOverrideForTest
+      verifier_format_override_{crx_file::VerifierFormat::CRX3};
+  extensions::ScopedTestMV2Enabler mv2_enabler_;
 };
 
 IN_PROC_BROWSER_TEST_F(BarkHostWebStoreBrowserTest,

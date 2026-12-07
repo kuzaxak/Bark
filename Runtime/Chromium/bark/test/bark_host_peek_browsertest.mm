@@ -61,6 +61,11 @@ class BarkHostPeekBrowserTest : public InProcessBrowserTest {
  public:
   BarkHostPeekBrowserTest() { SetAllowFeaturesSwitches(true); }
 
+  void SetUpOnMainThread() override {
+    InProcessBrowserTest::SetUpOnMainThread();
+    host_resolver()->AddRule("peek-zoom.test", "127.0.0.1");
+  }
+
   void SetUp() override {
     barc_set_runtime_browser_target_callback(
         [](int32_t, const char*, int32_t, int32_t,
@@ -503,7 +508,6 @@ IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(BarkHostPeekBrowserTest,
                        PeekZoomStaysIsolatedAcrossSiteNavigations) {
-  host_resolver()->AddRule("*", "127.0.0.1");
   ASSERT_NO_FATAL_FAILURE(OpenSource());
   ASSERT_NO_FATAL_FAILURE(OpenPeekFromSource());
   const GURL other = embedded_test_server()->GetURL("peek-zoom.test", "/title1.html");
