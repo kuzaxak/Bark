@@ -62,6 +62,9 @@ class BarkBrowserWindow : public BrowserWindow,
   bool is_application_mini() const { return application_mini_; }
   BrowserWindowInterface* browser() const { return browser_.get(); }
   BarkWindowHost* host() const { return host_.get(); }
+  base::WeakPtr<views::Widget> pending_download_warning() const {
+    return pending_download_warning_;
+  }
   base::WeakPtr<BarkBrowserWindow> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
   }
