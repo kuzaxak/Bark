@@ -874,6 +874,7 @@ class TabObservation : public content::WebContentsObserver,
     if (!driver) return false;
     // Consume before sending a typed driver command; no reusable secret capability.
     vault_focus_.reset();
+    NotifyVaultFocus();
     if (request.kind == BARC_VAULT_USERNAME) {
       if (std::string_view(username).empty() || !std::string_view(secret).empty()) return false;
       driver->FillSuggestionById(request.username, autofill::FieldRendererId(),
