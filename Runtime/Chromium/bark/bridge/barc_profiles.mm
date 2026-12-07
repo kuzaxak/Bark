@@ -231,7 +231,7 @@ void ProfileReady(std::unique_ptr<OpenRequest> request, Profile* profile) {
   BrowserWindowInterface* created = nullptr;
   {
     std::optional<bark::ScopedAppWindowCreation> app_window;
-    if (!request->private_session && !params.native_window_owner)
+    if (!params.native_window_owner)
       app_window.emplace();
     created = CreateBrowserWindow(std::move(params));
   }
