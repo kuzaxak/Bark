@@ -20,7 +20,7 @@ The branch is `upgrade/chromium-159`. The comparison build is the signed Bark re
 
 - [x] 3.1 Complete the dependency sync, hooks and exact prepared-tree comparison in the isolated root with `prepare --resume` and `check`. The prepared tree matched all 289 patches and 90 mounted files.
 - [x] 3.2 Compile and link the Intel engine, packaging target and Bark browser tests. Resolve compile or link failures and repeat the budget and replay checks after recipe edits. On 2026-12-06 the official x64 build with macOS SDK 26.5 (25F70) linked all three targets on the Intel iMac, the launcher check refused all five direct launches and the receipt was written. Fixes: `69bf992a`, `bd49307e`, `e6e038f2` and `f37482e5`. The developer configuration was not built. The binary lists 387 tests in 59 suites. Bark browser tests have not run on 159.
-- [ ] 3.3 Compile and link the Apple Silicon targets and record where compilation ran.
+- [x] 3.3 Compile and link the Apple Silicon targets and record where compilation ran. On 2026-12-07 the official arm64 build of 159.0.8154.59 was cross-compiled on the Intel iMac in 6 hours 53 minutes and linked the engine, packaging target and browser tests. The launcher was verified statically; its direct-launch refusals need a native Apple Silicon run.
 - [ ] 3.4 Produce the candidate SDK and signed app for each architecture. Refresh the bundled policy manifest and its English strings from the official build. Verify the embedded engine revision, bridge headers, SDK identity, architecture and host-only launcher.
 
 ## 4. Qualify the signed candidates
