@@ -9,6 +9,7 @@
 #include "bark/browser/ui/bark_window_factory.h"
 #include "bark/browser/ui/bark_window_host.h"
 #include "bark/browser/ui/bark_window_parts.h"
+#include "base/apple/foundation_util.h"
 #include "base/functional/bind.h"
 #include "base/notimplemented.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
@@ -40,6 +41,7 @@
 #include "content/public/browser/keyboard_event_processing_result.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "ui/base/cocoa/base_view.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
@@ -240,9 +242,6 @@ class BarkBrowserWindow::TabWatcher : public content::WebContentsObserver {
       window_->NotifyPageCrashed(web_contents(), false);
     }
   }
-  void OnWebContentsFocused(content::RenderWidgetHost*) override {
-    window_->OnPageFocused(web_contents());
-  }
   void OnVisibilityChanged(content::Visibility visibility) override {
     window_->host_->UpdateCaptureProtection();
     if (visibility == content::Visibility::VISIBLE) {
@@ -260,6 +259,34 @@ class BarkBrowserWindow::TabWatcher : public content::WebContentsObserver {
 #endif
   const raw_ptr<BarkBrowserWindow> window_;
   bool crashed_;
+};
+
+// AppKit reports every view that becomes the first responder. Chromium's
+// focus events miss a click into a page that it still counts as focused.
+class BarkBrowserWindow::PageResponderWatch {
+ public:
+  explicit PageResponderWatch(BarkBrowserWindow* window) {
+    base::WeakPtr<BarkBrowserWindow> weak = window->GetWeakPtr();
+    observer_ = [NSNotificationCenter.defaultCenter
+        addObserverForName:kViewDidBecomeFirstResponder
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification* notification) {
+                  NSView* view =
+                      base::apple::ObjCCast<NSView>(notification.object);
+                  if (weak && view) {
+                    weak->OnResponderChanged(gfx::NativeView(view));
+                  }
+                }];
+  }
+  PageResponderWatch(const PageResponderWatch&) = delete;
+  PageResponderWatch& operator=(const PageResponderWatch&) = delete;
+  ~PageResponderWatch() {
+    [NSNotificationCenter.defaultCenter removeObserver:observer_];
+  }
+
+ private:
+  id observer_;
 };
 
 BarkBrowserWindow::BarkBrowserWindow(BrowserWindowInterface* browser,
@@ -285,9 +312,11 @@ BarkBrowserWindow::BarkBrowserWindow(BrowserWindowInterface* browser,
   BrowserElements::From(browser_)->AsA<BrowserElementsViewsImpl>()->Init(
       host_->widget()->GetClientContentsView());
   browser_->GetTabStripModel()->AddObserver(this);
+  page_responder_watch_ = std::make_unique<PageResponderWatch>(this);
 }
 
 BarkBrowserWindow::~BarkBrowserWindow() {
+  page_responder_watch_.reset();
   tab_watchers_.clear();
   browser_->GetFeatures().TearDownPreBrowserWindowDestruction();
   if (auto warning = std::exchange(pending_download_warning_, {})) {
@@ -956,6 +985,18 @@ void BarkBrowserWindow::OnPageFocused(content::WebContents* contents) {
   const int index = tabs->GetIndexOfWebContents(contents);
   if (index != TabStripModel::kNoTab && index != tabs->active_index()) {
     tabs->ActivateTabAt(index);
+  }
+}
+
+void BarkBrowserWindow::OnResponderChanged(gfx::NativeView view) {
+  NSView* responder = view.GetNativeNSView();
+  TabStripModel* tabs = browser_->GetTabStripModel();
+  for (int i = 0; i < tabs->count(); ++i) {
+    content::WebContents* contents = tabs->GetWebContentsAt(i);
+    if ([responder isDescendantOf:contents->GetNativeView().GetNativeNSView()]) {
+      OnPageFocused(contents);
+      return;
+    }
   }
 }
 
