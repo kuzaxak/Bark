@@ -5,6 +5,7 @@
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_command_policy.h"
 #include "bark/browser/ui/bark_window_host.h"
+#include "bark/bridge/barc_runtime_startup.h"
 #include "base/apple/foundation_util.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -131,7 +132,8 @@ void BarkNativeWidgetMac::ValidateUserInterfaceItem(
   }
   auto* browser = SelectedBrowser();
   result->enable = browser && chrome::SupportsCommand(browser, command) &&
-                   chrome::IsCommandEnabled(browser, command);
+                   chrome::IsCommandEnabled(browser, command) &&
+                   !(barc::IsPageCommand(command) && host_->IsSelectedPageHidden());
 }
 
 bool BarkNativeWidgetMac::WillExecuteCommand(
@@ -139,7 +141,8 @@ bool BarkNativeWidgetMac::WillExecuteCommand(
     ui::mojom::WindowOpenDisposition window_open_disposition,
     bool is_before_first_responder) {
   auto* browser = SelectedBrowser();
-  if (!browser || !HostWindowOffersCommand(command)) {
+  if (!browser || !HostWindowOffersCommand(command) ||
+      (barc::IsPageCommand(command) && host_->IsSelectedPageHidden())) {
     return false;
   }
   if (!is_before_first_responder) {

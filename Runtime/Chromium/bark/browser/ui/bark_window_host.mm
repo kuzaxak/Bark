@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "bark/bridge/barc_bridge.h"
+#include "bark/bridge/barc_runtime_startup.h"
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_command_policy.h"
 #include "bark/browser/ui/bark_native_widget_mac.h"
@@ -377,6 +378,9 @@ BarkWindowHost::BarkWindowHost(BarkBrowserWindow* first_client)
   widget_->AddObserver(this);
   widget_->SetNativeWindowProperty(kBarkWindowHostKey, this);
   for (const AcceleratorMapping& mapping : GetAcceleratorList()) {
+    if (barc::ApplicationOwnsKeyCommand(mapping.command_id)) {
+      continue;
+    }
     widget_->GetFocusManager()->RegisterAccelerator(
         ui::Accelerator(mapping.keycode, mapping.modifiers),
         ui::AcceleratorManager::kNormalPriority, this);
@@ -717,6 +721,17 @@ bool BarkWindowHost::IsPageMounted(content::WebContents* contents) const {
          [page isDescendantOf:root] && !page.hiddenOrHasHiddenAncestor;
 }
 
+bool BarkWindowHost::IsSelectedPageHidden() const {
+  auto* contents =
+      selected_ ? selected_->browser()->GetTabStripModel()->GetActiveWebContents()
+                : nullptr;
+  NSView* page = contents ? contents->GetNativeView().GetNativeNSView() : nil;
+  NSWindow* window =
+      widget_ ? widget_->GetNativeWindow().GetNativeNSWindow() : nil;
+  return page && window && page.window == window &&
+         page.hiddenOrHasHiddenAncestor;
+}
+
 void BarkWindowHost::FocusSelectedPage() {
   if (selected_ && IsNativeSpacePageSuppressed(selected_->browser())) {
     return;
@@ -867,6 +882,7 @@ bool BarkWindowHost::AcceleratorPressed(const ui::Accelerator& accelerator) {
   for (const AcceleratorMapping& mapping : GetAcceleratorList()) {
     if (accelerator == ui::Accelerator(mapping.keycode, mapping.modifiers) &&
         HostWindowOffersCommand(mapping.command_id) &&
+        !(barc::IsPageCommand(mapping.command_id) && IsSelectedPageHidden()) &&
         chrome::IsCommandEnabled(browser, mapping.command_id)) {
       return chrome::ExecuteCommand(browser, mapping.command_id);
     }
