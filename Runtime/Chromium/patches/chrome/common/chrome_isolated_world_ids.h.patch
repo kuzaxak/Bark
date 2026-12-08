@@ -1,10 +1,10 @@
 diff --git a/chrome/common/chrome_isolated_world_ids.h b/chrome/common/chrome_isolated_world_ids.h
-index 846e4777c4..1feeea3a26 100644
+index a095f3c9f5..de6a6e912e 100644
 --- a/chrome/common/chrome_isolated_world_ids.h
 +++ b/chrome/common/chrome_isolated_world_ids.h
-@@ -19,9 +19,21 @@ enum ChromeIsolatedWorldIDs {
-   // Isolated world ID for internal Chrome features.
-   ISOLATED_WORLD_ID_CHROME_INTERNAL,
+@@ -25,9 +25,21 @@ enum ChromeIsolatedWorldIDs {
+   // Isolated world ID for Chrome Actor.
+   ISOLATED_WORLD_ID_ACTOR,
  
 +  // Nook fixed page translation; separate from Chrome Translate and extensions.
 +  ISOLATED_WORLD_ID_NOOK_TRANSLATE,

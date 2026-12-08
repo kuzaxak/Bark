@@ -379,7 +379,8 @@ final class ChromiumPageNavigation: PageNavigation {
     private final class ScreenshotRequest {
         var id: UInt64?
     }
-    /// Copies only the retained last-rendered viewport; never shows/wakes a page.
+    /// Copies the last-rendered viewport of a page shown in a window; never
+    /// shows/wakes a page, so a page not shown throws `screenshotUnavailable`.
     func captureScreenshot(maxWidth: Double = 1200) async throws -> Data {
         guard maxWidth.isFinite, maxWidth >= 1, maxWidth <= 4096,
               maxWidth.rounded(.towardZero) == maxWidth else {

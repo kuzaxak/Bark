@@ -24,9 +24,9 @@
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/translate/translate_controller.h"
 #include "chrome/browser/ui/views/exclusive_access/exclusive_access_bubble_views.h"
 #include "chrome/browser/ui/views/extensions/extension_popup.h"
-#include "chrome/browser/ui/views/translate/translate_bubble_controller.h"
 #include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
@@ -89,6 +89,8 @@ content::WebContents* BarkSidePanelUI::GetWebContentsForTest(
     SidePanelEntryId id) {
   return nullptr;
 }
+void BarkSidePanelUI::OverrideContentsWidth(int width) {}
+void BarkSidePanelUI::ResetContentsWidthOverride() {}
 void BarkSidePanelUI::DisableAnimationsForTesting() {}
 void BarkSidePanelUI::SetNoDelaysForTesting(bool no_delays_for_testing) {}
 
@@ -651,7 +653,7 @@ void BarkFindBarOwner::OnFindBarVisibilityChanged(gfx::Rect visible_bounds) {
 }
 
 void BarkFindBarOwner::CloseOverlappingBubbles() {
-  if (auto* controller = TranslateBubbleController::From(window_->browser())) {
+  if (auto* controller = TranslateController::From(window_->browser())) {
     controller->CloseBubble();
   }
 }

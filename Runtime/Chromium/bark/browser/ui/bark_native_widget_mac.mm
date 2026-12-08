@@ -5,6 +5,7 @@
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_command_policy.h"
 #include "bark/browser/ui/bark_window_host.h"
+#include "bark/bridge/barc_runtime_startup.h"
 #include "base/apple/foundation_util.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -18,7 +19,6 @@
 #include "components/remote_cocoa/common/native_widget_ns_window_host.mojom.h"
 #include "ui/base/accelerators/global_accelerator_listener/global_accelerator_listener.h"
 #import "ui/base/cocoa/window_size_constants.h"
-#include "ui/base/window_open_disposition.h"
 
 @interface NSWindow (BarkPrivateAppKit)
 + (Class)frameViewClassForStyleMask:(NSUInteger)style_mask;
@@ -132,15 +132,17 @@ void BarkNativeWidgetMac::ValidateUserInterfaceItem(
   }
   auto* browser = SelectedBrowser();
   result->enable = browser && chrome::SupportsCommand(browser, command) &&
-                   chrome::IsCommandEnabled(browser, command);
+                   chrome::IsCommandEnabled(browser, command) &&
+                   !(barc::IsPageCommand(command) && host_->IsSelectedPageHidden());
 }
 
 bool BarkNativeWidgetMac::WillExecuteCommand(
     int32_t command,
-    WindowOpenDisposition window_open_disposition,
+    ui::mojom::WindowOpenDisposition window_open_disposition,
     bool is_before_first_responder) {
   auto* browser = SelectedBrowser();
-  if (!browser || !HostWindowOffersCommand(command)) {
+  if (!browser || !HostWindowOffersCommand(command) ||
+      (barc::IsPageCommand(command) && host_->IsSelectedPageHidden())) {
     return false;
   }
   if (!is_before_first_responder) {
@@ -160,7 +162,7 @@ bool BarkNativeWidgetMac::WillExecuteCommand(
 
 bool BarkNativeWidgetMac::ExecuteCommand(
     int32_t command,
-    WindowOpenDisposition window_open_disposition,
+    ui::mojom::WindowOpenDisposition window_open_disposition,
     bool is_before_first_responder) {
   if (!WillExecuteCommand(command, window_open_disposition,
                           is_before_first_responder)) {

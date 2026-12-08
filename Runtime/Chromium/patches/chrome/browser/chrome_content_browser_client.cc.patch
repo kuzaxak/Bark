@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 565bd580ba..df8aabde2b 100644
+index 2437a87460..3cd636ea30 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -4,6 +4,11 @@
@@ -14,7 +14,7 @@ index 565bd580ba..df8aabde2b 100644
  #include <algorithm>
  #include <iterator>
  #include <map>
-@@ -5227,6 +5232,10 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
+@@ -5252,6 +5257,10 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
  
  void ChromeContentBrowserClient::BrowserURLHandlerCreated(
      BrowserURLHandler* handler) {
@@ -25,8 +25,8 @@ index 565bd580ba..df8aabde2b 100644
    // The group policy NTP URL handler must be registered before the other NTP
    // URL handlers below. Also register it before the "parts" handlers, so the
    // NTP policy takes precedence over extensions that override the NTP.
-@@ -6227,6 +6236,13 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
-   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+@@ -6274,6 +6283,13 @@ ChromeContentBrowserClient::CreateURLLoaderThrottles(
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
  
    std::vector<std::unique_ptr<blink::URLLoaderThrottle>> result;
 +#if BUILDFLAG(IS_MAC)
@@ -37,9 +37,9 @@ index 565bd580ba..df8aabde2b 100644
 +#endif
 +
  
-   DCHECK(browser_context);
+   CHECK(browser_context, base::NotFatalUntil::M163);
    Profile* profile = Profile::FromBrowserContext(browser_context);
-@@ -6930,7 +6946,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -6984,7 +7000,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
      bool* disable_secure_dns,
      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
@@ -49,7 +49,7 @@ index 565bd580ba..df8aabde2b 100644
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    auto* web_request_api =
        extensions::BrowserContextKeyedAPIFactory<extensions::WebRequestAPI>::Get(
-@@ -6943,7 +6960,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
+@@ -6997,7 +7014,8 @@ void ChromeContentBrowserClient::WillCreateURLLoaderFactory(
          web_request_api->MaybeProxyURLLoaderFactory(
              browser_context, frame, render_process_id, type,
              std::move(navigation_id), ukm_source_id, factory_builder,
@@ -59,7 +59,7 @@ index 565bd580ba..df8aabde2b 100644
      if (bypass_redirect_checks) {
        *bypass_redirect_checks = use_proxy_for_web_request;
      }
-@@ -7100,6 +7118,39 @@ ChromeContentBrowserClient::
+@@ -7154,6 +7172,39 @@ ChromeContentBrowserClient::
    return prefetch_handler;
  }
  

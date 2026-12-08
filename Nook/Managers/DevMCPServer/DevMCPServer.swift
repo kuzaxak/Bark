@@ -760,7 +760,7 @@ final class DevMCPServer {
             return text("Screenshot cancelled or its document changed", error: true)
         }
         return ["content": [
-            ["type": "text", "text": "Last rendered viewport; hidden-page DOM changes may not be rendered."],
+            ["type": "text", "text": "Last rendered viewport of the shown page."],
             ["type": "image", "data": jpeg.base64EncodedString(), "mimeType": "image/jpeg"]
         ]]
     }

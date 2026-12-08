@@ -728,7 +728,8 @@ IN_PROC_BROWSER_TEST_F(BarcProfilesBrowserTest,
   auto* guest = guest_ready.Get();
   ASSERT_TRUE(guest);
   ASSERT_TRUE(guest->IsGuestSession());
-  auto* guest_window = CreateBrowser(guest);
+  auto* guest_window =
+      CreateBrowserWindow(BrowserWindowCreateParams(*guest, true));
   ASSERT_TRUE(guest_window);
   EXPECT_NE(nullptr, bark::BarkWindowHost::ForBrowser(guest_window));
   EXPECT_EQ(0u,

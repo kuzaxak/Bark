@@ -1,7 +1,8 @@
 diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome/browser/resources/settings/about_page/about_page.ts
+index 0390827..ecd9ed2 100644
 --- a/chrome/browser/resources/settings/about_page/about_page.ts
 +++ b/chrome/browser/resources/settings/about_page/about_page.ts
-@@ -53,6 +53,8 @@
+@@ -52,6 +52,8 @@ export interface SettingsAboutPageElement {
      productLogo: HTMLImageElement,
      // <if expr="not is_chromeos">
      deprecationWarning: HTMLElement,
@@ -10,25 +11,27 @@ diff --git a/chrome/browser/resources/settings/about_page/about_page.ts b/chrome
      updateStatusMessage: HTMLElement,
      // </if>
    };
-@@ -135,9 +137,12 @@
+@@ -135,6 +137,8 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+   private aboutBrowserProxy_: AboutPageBrowserProxy =
+       AboutPageBrowserProxyImpl.getInstance();
+ 
++  // Bark on macOS checks for updates through the application menu.
++  // <if expr="not is_macosx or _google_chrome or _is_chrome_for_testing_branded">
    override connectedCallback() {
      super.connectedCallback();
-
-+    // Bark on macOS checks for updates through the application menu.
-+    // <if expr="not is_macosx or _google_chrome or _is_chrome_for_testing_branded">
-     this.aboutBrowserProxy_.pageReady();
--
--    // <if expr="not is_chromeos">
-+    // </if>
-+
-+    // <if expr="not is_chromeos and (not is_macosx or _google_chrome or _is_chrome_for_testing_branded)">
-     this.startListening_();
+ 
+@@ -148,6 +152,7 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
+     this.mirrorPref('feedback_allowed', 'feedbackAllowedPref_');
      // </if>
-
-@@ -180,7 +185,7 @@
+   }
++  // </if>
+ 
+   // <if expr="not is_chromeos">
+   override willUpdate(changedProperties: PropertyValues<this>) {
+@@ -183,7 +188,7 @@ export class SettingsAboutPageElement extends SettingsAboutPageElementBase
      return '';
    }
-
+ 
 -  // <if expr="not is_chromeos">
 +  // <if expr="not is_chromeos and (not is_macosx or _google_chrome or _is_chrome_for_testing_branded)">
    private startListening_() {

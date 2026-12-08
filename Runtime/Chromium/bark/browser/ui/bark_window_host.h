@@ -11,6 +11,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
+#include "base/scoped_observation.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/native_ui_types.h"
@@ -105,6 +106,17 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   // True once the widget began closing for good; no client may reopen it.
   bool closing() const { return closing_; }
 
+  // A close of every client of the window is asking its warnings and prompts,
+  // or has been accepted and is closing the clients.
+  bool HasPhysicalClosePending() const {
+    return close_phase_ != ClosePhase::kIdle;
+  }
+  bool IsPhysicalCloseCommitted() const {
+    return close_phase_ == ClosePhase::kCommitted;
+  }
+  // A client closing on its own ends a group close that has not committed.
+  void CancelUncommittedClose();
+
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
   void NotifyPageViewRetiring(int32_t window, int32_t tab, gfx::NativeView view);
@@ -145,8 +157,12 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   // this window.
   void FocusSelectedPage();
 
-  // ui::AcceleratorTarget: Chromium's accelerator table (F7, F12, Esc), run on
-  // the selected client.
+  // The app has hidden the selected client's active page or not placed it in
+  // this window, so commands that act on the page do not reach it.
+  bool IsSelectedPageHidden() const;
+
+  // ui::AcceleratorTarget: the Chromium accelerators the app does not own, run
+  // on the selected client.
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
   bool CanHandleAccelerators() const override;
 
@@ -155,7 +171,9 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
                              const gfx::Rect& new_bounds) override;
   void OnWidgetShowStateChanged(views::Widget* widget) override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
+  void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override;
   void OnWidgetDestroying(views::Widget* widget) override;
+  void OnWidgetDestroyed(views::Widget* widget) override;
 
  private:
   friend class base::RefCounted<BarkWindowHost>;
@@ -173,10 +191,18 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   void OnCloseRequested(views::Widget::ClosedReason reason);
   void SetSelected(BarkBrowserWindow* client, bool previous_stays);
   HostFullscreen CurrentFullscreenKind() const;
-  // Closes every client once each one's beforeunload handlers agreed; one
-  // refusal keeps them all.
-  void CloseClients();
-  void OnClientsCloseConfirmed(bool proceed);
+
+  enum class ClosePhase { kIdle, kWarnings, kBeforeUnload, kCommitted };
+  // Closes every client once each one's download warning and beforeunload
+  // prompts agreed; one refusal keeps them all.
+  void BeginPhysicalClose();
+  void ContinuePhysicalClose();
+  bool CloseParticipantsAreCurrent() const;
+  void OnCloseWarning(size_t index, bool proceed);
+  void OnCloseWarningDismissed();
+  void OnCloseBeforeUnload(size_t index, bool proceed);
+  void CommitPhysicalClose();
+  void CancelPhysicalClose();
 
   const uint64_t physical_group_;
   std::vector<raw_ptr<BarkBrowserWindow>> clients_;
@@ -194,7 +220,12 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   Presentation pending_ = Presentation::kNone;
   bool attaching_root_ = false;
   bool closing_ = false;
-  bool resetting_close_ = false;
+  ClosePhase close_phase_ = ClosePhase::kIdle;
+  std::vector<base::WeakPtr<BrowserWindowInterface>> close_participants_;
+  size_t close_index_ = 0;
+  bool close_waiting_ = false;
+  base::ScopedObservation<views::Widget, views::WidgetObserver>
+      close_warning_observation_{this};
   bool widget_fullscreen_ = false;
   HostFullscreen fullscreen_kind_ = HostFullscreen::kNone;
   base::ObserverList<Observer> observers_;
@@ -202,6 +233,7 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   void ShowPendingGlobalError();
   bool global_error_scheduled_ = false;
 
+  base::WeakPtrFactory<BarkWindowHost> close_weak_factory_{this};
   base::WeakPtrFactory<BarkWindowHost> weak_factory_{this};
 };
 

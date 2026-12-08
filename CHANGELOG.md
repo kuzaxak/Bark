@@ -26,7 +26,11 @@ Zoom shortcuts show the current percentage on the focused page, including in spl
 
 ## 2.1.0
 
-Passwords are offered at the login field, one account choice carries through the whole sign-in, and zooming a Peek leaves the page beneath it alone.
+Web pages move to Chromium 159. Passwords are offered at the login field, one account choice carries through the whole sign-in, and zooming a Peek leaves the page beneath it alone.
+
+### Changed
+
+- Web pages run on Chromium 159, up from 158
 
 ### Added
 

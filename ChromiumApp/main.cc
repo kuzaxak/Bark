@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 // The outer application's main, from chrome/app/chrome_exe_main_mac.cc at
-// Chromium 158.0.8127.37. Helpers keep Chromium's own main.
+// Chromium 159.0.8154.59. Helpers keep Chromium's own main.
 
 #include <dlfcn.h>
 #include <errno.h>

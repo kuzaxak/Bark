@@ -62,6 +62,9 @@ class BarkBrowserWindow : public BrowserWindow,
   bool is_application_mini() const { return application_mini_; }
   BrowserWindowInterface* browser() const { return browser_.get(); }
   BarkWindowHost* host() const { return host_.get(); }
+  base::WeakPtr<views::Widget> pending_download_warning() const {
+    return pending_download_warning_;
+  }
   base::WeakPtr<BarkBrowserWindow> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
   }
@@ -220,11 +223,15 @@ class BarkBrowserWindow : public BrowserWindow,
 
  private:
   class TabWatcher;
+  class PageResponderWatch;
 
   void EnsureActiveTabHasNonZeroSize();
   void WatchTab(content::WebContents* contents);
   // A placed page of this client took the keys.
   void OnPageFocused(content::WebContents* contents);
+  // `view` became its window's first responder; it may be in one of this
+  // client's pages.
+  void OnResponderChanged(gfx::NativeView view);
   // A page of this client became visible: placed in the window, or shown.
   void OnPageShown(content::WebContents* contents);
   void NotifyPageCrashed(content::WebContents* contents, bool crashed);
@@ -246,6 +253,7 @@ class BarkBrowserWindow : public BrowserWindow,
   views::UnhandledKeyboardEventHandler unhandled_keyboard_event_handler_;
   std::map<content::WebContents*, std::unique_ptr<TabWatcher>>
       tab_watchers_;
+  std::unique_ptr<PageResponderWatch> page_responder_watch_;
   base::WeakPtr<views::Widget> pending_download_warning_;
   ui::ScopedUnownedUserData<BarkBrowserWindow> scoped_user_data_;
   base::WeakPtrFactory<BarkBrowserWindow> weak_factory_{this};

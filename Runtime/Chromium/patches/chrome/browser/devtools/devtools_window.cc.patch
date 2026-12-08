@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/devtools/devtools_window.cc b/chrome/browser/devtools/devtools_window.cc
-index cf994792b4..91477eea4a 100644
+index 998985a64a..070f003bdb 100644
 --- a/chrome/browser/devtools/devtools_window.cc
 +++ b/chrome/browser/devtools/devtools_window.cc
-@@ -931,7 +931,7 @@ void DevToolsWindow::ToggleDevToolsWindow(
+@@ -1006,7 +1006,7 @@ void DevToolsWindow::ToggleDevToolsWindow(
    // If window is docked and visible, we hide it on toggle. If window is
    // undocked, we show (activate) it.
    if (!window->is_docked_ || do_open) {
@@ -11,7 +11,7 @@ index cf994792b4..91477eea4a 100644
    } else {
      DevToolsClosedByAction closed_by;
      switch (toggled_by) {
-@@ -1018,7 +1018,10 @@ void DevToolsWindow::MaybeCreateAndAddNavigationThrottle(
+@@ -1093,7 +1093,10 @@ void DevToolsWindow::MaybeCreateAndAddNavigationThrottle(
    registry.AddThrottle(std::make_unique<Throttle>(registry, window));
  }
  
@@ -23,7 +23,7 @@ index cf994792b4..91477eea4a 100644
    if (life_stage_ == kLoadCompleted) {
      Show(action);
      return;
-@@ -1667,6 +1670,7 @@ void DevToolsWindow::WebContentsCreated(
+@@ -1737,6 +1740,7 @@ void DevToolsWindow::WebContentsCreated(
  }
  
  void DevToolsWindow::CloseContents(WebContents* source) {
@@ -31,7 +31,7 @@ index cf994792b4..91477eea4a 100644
    // We shouldn't get here as long as we're owned by the browser.
    CHECK(!browser_);
    life_stage_ = kClosing;
-@@ -1737,6 +1741,7 @@ void DevToolsWindow::ActivateWindow() {
+@@ -1807,6 +1811,7 @@ void DevToolsWindow::ActivateWindow() {
  }
  
  void DevToolsWindow::CloseWindow() {
@@ -39,7 +39,7 @@ index cf994792b4..91477eea4a 100644
    if (is_docked_) {
      Close(DevToolsClosedByAction::kCloseButton);
    } else {
-@@ -1751,6 +1756,7 @@ void DevToolsWindow::CloseWindow() {
+@@ -1821,6 +1826,7 @@ void DevToolsWindow::CloseWindow() {
  }
  
  void DevToolsWindow::Close(DevToolsClosedByAction closed_by) {
@@ -47,15 +47,17 @@ index cf994792b4..91477eea4a 100644
    CHECK(is_docked_, base::NotFatalUntil::M161);
    life_stage_ = kClosing;
    main_web_contents_->DispatchBeforeUnload(false /* auto_cancel */);
-@@ -1795,7 +1801,6 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
+@@ -1865,9 +1871,6 @@ void DevToolsWindow::SetIsDocked(bool dock_requested) {
      return;
    }
  
--  CHECK(can_dock_ || !dock_requested, base::NotFatalUntil::M161);
+-  // TODO(crbug.com/579584319): CHECK-exclusion: Convert to a CHECK once we are
+-  // confident it won't be triggered.
+-  DCHECK(can_dock_ || !dock_requested);
    if (!can_dock_) {
      dock_requested = false;
    }
-@@ -2147,6 +2152,11 @@ void DevToolsWindow::CreateDevToolsBrowser() {
+@@ -2297,6 +2300,11 @@ void DevToolsWindow::CreateDevToolsBrowser() {
  }
  
  void DevToolsWindow::DoAction(const DevToolsToggleAction& action) {

@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-index 6b030c1f66..832149a8a0 100644
+index 76fae29e58..52b9fb4a83 100644
 --- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
-@@ -103,7 +103,17 @@
+@@ -98,7 +98,17 @@
  #include "chrome/browser/ui/webui/whats_new/whats_new_fetcher.h"
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
  
@@ -20,7 +20,7 @@ index 6b030c1f66..832149a8a0 100644
  
  // Utility functions ----------------------------------------------------------
  
-@@ -294,14 +304,36 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenURLsInBrowser(
+@@ -301,14 +311,36 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenURLsInBrowser(
    return OpenTabsInBrowser(browser, process_startup, tabs, TabOverWrite::kNo);
  }
  
@@ -58,7 +58,7 @@ index 6b030c1f66..832149a8a0 100644
  
    // If we don't yet have a profile, try to use the one we're given from
    // |browser|. While we may not end up actually using |browser| (since it
-@@ -327,7 +359,8 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+@@ -337,7 +369,8 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
  
    const bool create_new_browser =
        !browser ||
@@ -68,28 +68,28 @@ index 6b030c1f66..832149a8a0 100644
    if (create_new_browser) {
      CHECK(profile_);
      // In some conditions a new browser object cannot be created. The most
-@@ -375,9 +408,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+@@ -378,9 +411,7 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
      // This avoids us getting into an infinite loop asking ourselves to open
      // a URL, should the handler be (incorrectly) configured to be us. Anyone
      // asking us to open such a URL should really ask the handler directly.
 -    bool handled_by_chrome =
 -        ProfileIOData::IsHandledURL(tab.url) ||
--        (registry && registry->IsHandledProtocol(tab.url.GetScheme()));
+-        (registry && registry->IsHandledProtocol(tab.url.scheme()));
 +    bool handled_by_chrome = IsStartupURLHandled(tab.url, registry);
      if (process_startup == chrome::startup::IsProcessStartup::kNo &&
          !handled_by_chrome) {
        continue;
-@@ -452,6 +483,9 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
-     params.disposition = (first_tab && !open_in_background)
-                              ? WindowOpenDisposition::kNewForegroundTab
-                              : WindowOpenDisposition::kNewBackgroundTab;
+@@ -456,6 +487,9 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+         (first_tab && !open_in_background)
+             ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
+             : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
 +    if (existing_contents) params.source_contents = existing_contents;
 +    if (existing_single_tab_popup || existing_contents)
 +      params.disposition = WindowOpenDisposition::kCurrentTab;
      params.tabstrip_add_types = add_types;
  
  #if BUILDFLAG(ENABLE_RLZ)
-@@ -462,9 +496,19 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
+@@ -466,9 +500,19 @@ BrowserWindowInterface* StartupBrowserCreatorImpl::OpenTabsInBrowser(
      }
  #endif  // BUILDFLAG(ENABLE_RLZ)
  

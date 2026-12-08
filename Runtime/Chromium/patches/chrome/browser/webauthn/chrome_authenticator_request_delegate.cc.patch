@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
-index 6c8b888328..60c9ded17f 100644
+index 0c2fe5124a..d30fa74894 100644
 --- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 +++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
 @@ -3,6 +3,10 @@
@@ -13,17 +13,17 @@ index 6c8b888328..60c9ded17f 100644
  
  #include <algorithm>
  #include <array>
-@@ -687,6 +691,9 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+@@ -679,6 +683,9 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
      std::optional<std::string_view> user_name,
      bool browser_provided_passkeys_available,
      device::FidoDiscoveryFactory* discovery_factory) {
 +#if BUILDFLAG(IS_MAC)
 +  pawl_origin_.reset(); pawl_rp_.clear();
 +#endif
-   DCHECK(request_type == device::FidoRequestType::kGetAssertion ||
-          resident_key_requirement.has_value());
-   request_source_ = request_source;
-@@ -704,6 +711,12 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+   CHECK(request_type == device::FidoRequestType::kGetAssertion ||
+             resident_key_requirement.has_value(),
+         base::NotFatalUntil::M163);
+@@ -697,6 +704,12 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
      return;
    }
  
@@ -36,7 +36,7 @@ index 6c8b888328..60c9ded17f 100644
    // Configure the enclave authenticator.
    if (browser_provided_passkeys_available && !IsVirtualEnvironmentEnabled() &&
        request_source == RequestSource::kWebAuthentication) {
-@@ -923,6 +936,18 @@ void ChromeAuthenticatorRequestDelegate::OnTransportAvailabilityEnumerated(
+@@ -909,6 +922,18 @@ void ChromeAuthenticatorRequestDelegate::OnTransportAvailabilityEnumerated(
    barrier_->SetTransportAvailabilityInfo(std::move(data));
  }
  

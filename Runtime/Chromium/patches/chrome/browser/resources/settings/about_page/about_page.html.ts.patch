@@ -1,16 +1,17 @@
 diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/chrome/browser/resources/settings/about_page/about_page.html.ts
+index f736b23b36..8855cbdc4e 100644
 --- a/chrome/browser/resources/settings/about_page/about_page.html.ts
 +++ b/chrome/browser/resources/settings/about_page/about_page.html.ts
-@@ -23,7 +23,7 @@
+@@ -21,7 +21,7 @@ export function getHtml(this: SettingsAboutPageElement) {
    <div class="cr-row two-line">
      <!-- Set the icon from the iconset (when it's obsolete/EOL and
        when update is done) or set the src (when it's updating). -->
 -<if expr="not is_chromeos">
 +<if expr="not is_chromeos and (not is_macosx or _google_chrome or _is_chrome_for_testing_branded)">
-     <div class="icon-container"
-         ?hidden="${!this.shouldShowIcons_()}">
-       <cr-icon
-@@ -35,7 +35,7 @@
+     <div class="icon-container" ?hidden="${!this.shouldShowIcons_()}">
+       <cr-icon ?hidden="${this.shouldShowThrobber_()}"
+           icon="${this.getUpdateStatusIcon_()}">
+@@ -31,7 +31,7 @@ export function getHtml(this: SettingsAboutPageElement) {
      </div>
  </if>
      <div class="flex cr-padded-text">
@@ -19,7 +20,7 @@ diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/c
        <div id="updateStatusMessage" ?hidden="${!this.showUpdateStatus_}">
          <div role="alert" aria-live="polite"
              .innerHTML="${this.getUpdateStatusMessage_()}">
-@@ -46,6 +46,8 @@
+@@ -42,6 +42,8 @@ export function getHtml(this: SettingsAboutPageElement) {
            $i18n{learnMore}
          </a>
        </div>
@@ -28,7 +29,7 @@ diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/c
        <span id="deprecationWarning"
            ?hidden="${!this.obsoleteSystemInfo_.obsolete}">
          $i18n{aboutObsoleteSystem}
-@@ -57,7 +59,7 @@
+@@ -53,7 +55,7 @@ export function getHtml(this: SettingsAboutPageElement) {
  </if>
        <div class="secondary">$i18n{aboutBrowserVersion}</div>
      </div>
@@ -37,13 +38,14 @@ diff --git a/chrome/browser/resources/settings/about_page/about_page.html.ts b/c
      <div class="separator" ?hidden="${!this.showButtonContainer_}"></div>
      <span id="buttonContainer" ?hidden="${!this.showButtonContainer_}">
        <cr-button id="relaunch" ?hidden="${!this.showRelaunch_}"
-@@ -89,8 +91,10 @@
+@@ -84,9 +86,11 @@ export function getHtml(this: SettingsAboutPageElement) {
      </div>
    ` : ''}
  </if>
 +<if expr="not is_macosx or _google_chrome or _is_chrome_for_testing_branded">
    <cr-link-row class="hr" id="help" @click="${this.onHelpClick_}"
-       label="$i18n{aboutGetHelpUsingChrome}" external></cr-link-row>
+       label="$i18n{aboutGetHelpUsingChrome}" external>
+   </cr-link-row>
 +</if>
  <if expr="_google_chrome">
    <cr-link-row class="hr" id="reportIssue" @click="${this.onReportIssueClick_}"

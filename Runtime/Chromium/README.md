@@ -9,7 +9,7 @@ Pinned inputs:
 
 | Input | Revision |
 | --- | --- |
-| Chromium 158.0.8127.37 | `b8c2be851f62f6a394ec57955d7f31335d7cb6d4` |
+| Chromium 159.0.8154.59 | `feb46ee808abee961e9321277b70b55697d3f8ad` |
 | depot_tools | `500126d6e351e4f0834b70f71b454ce5c3733c54` |
 
 `DEPS` at the Chromium revision owns dependency/toolchain pins. Do not update
@@ -21,8 +21,8 @@ macOS 15.8.2. On that Mac the update walk installed build 100 from its signed
 DMG and verified both the installed app and the build 101 reference copy.
 The Sparkle handoff still needs an ARM desktop with Accessibility and
 event-posting access. Bark pins the universal SDK 26.5 (25F70) for official builds on both
-architectures. Chromium 158 also defines an ARM-only toolchain. The signed
-156 results qualify those historical candidates. The 158 recipe still needs
+architectures. Chromium 159 also defines an ARM-only toolchain. The signed
+156 results qualify those historical candidates. The 159 recipe still needs
 its own native and notarized release qualification. See the [installed update walk](../../Tests/ChromiumUpdate/README.md).
 
 Keep upstream's engine compilation deployment default, `13.0`, distinct from
@@ -242,8 +242,10 @@ python3 "$recipe" update --checkout "$engine_checkout" --from-revision "$previou
 
 The preview checks actual source bytes and executable modes. The update
 preserves build outputs and reports conflicting local changes before modifying
-source. Repeat the same command to finish an interrupted update. A change
-to the upstream pins or dependency configuration requires a fresh preparation.
+source. Repeat the same command to finish an interrupted update. A newer
+Chromium tag on the same branch can [advance the checkout](#move-to-a-newer-tag-on-the-same-branch).
+Any other change to the upstream pins or dependency configuration requires a
+fresh preparation.
 
 `build` validates the prepared checkout again. It builds the Rust matcher and
 compiler override tool, generates GN, then builds the selected engine, macOS
@@ -270,6 +272,49 @@ and prior Bark revision in the migration task before editing the pins.
 [Chrome Releases](https://chromereleases.googleblog.com/search/label/Desktop%20Update) ·
 [Mac serving history](https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions/all/releases) ·
 [ARM serving history](https://versionhistory.googleapis.com/v1/chrome/platforms/mac_arm64/channels/stable/versions/all/releases)
+
+#### Move to a newer tag on the same branch
+
+A Chromium security update usually keeps `MAJOR.MINOR.BUILD` and raises
+`PATCH`. When the new tag is on the pinned branch and the depot_tools pin and
+`checkout.gclient` stay the same, move the prepared checkout instead of
+preparing a new one. Check the patch stack against the new commit and refresh
+the inputs as described below, then run from the Bark checkout with those
+changes in its working tree. Supply the Bark revision whose recipe the
+checkout holds.
+
+```fish
+python3 "$recipe" advance --checkout "$engine_checkout" --from-revision "$previous_bark_revision" --dry-run
+python3 "$recipe" advance --checkout "$engine_checkout" --from-revision "$previous_bark_revision" --jobs 8; and \
+    python3 "$recipe" build --checkout "$engine_checkout" --jobs 8
+```
+
+Before it changes anything, `advance` checks that the checkout holds exactly
+the recipe of that revision at its Chromium pin. It refuses local edits or extra
+files in the mounted trees, an unchanged Chromium pin (use `update`), a tag on
+another branch, a changed depot_tools pin or gclient configuration, an
+unfinished `prepare`, the engine lock held by another recipe command and a
+running Siso build. It then removes the previous recipe and checks that the
+tree is pristine, fetches and checks out the new commit, runs gclient
+dependency sync and hooks, applies the new recipe and verifies the whole
+working tree as `prepare` does. `--dry-run` prints these steps and writes
+nothing.
+
+`advance` never touches `src/out`. Recipe files whose bytes end up unchanged
+keep their previous modification time, so the next build recompiles what the
+new tag and recipe changed. `check` and `build` accept the advanced checkout,
+and `build` keeps using each GN output, whose arguments do not name the
+Chromium version. A new compiler or Rust toolchain in DEPS, a new PGO profile
+or a widely included upstream header change still rebuilds most of Chromium.
+Directories that DEPS no longer lists stay in place.
+
+`.bark-engine-advancing` records the current step. Repeat the same command
+to finish an interrupted advance. Other recipe commands refuse the checkout
+until then. If the repeated command reports changes it cannot attribute, for
+example after an interrupted Git checkout or dependency sync, keep that
+checkout for inspection and prepare the new tag in a new directory as below.
+The release runner uses `advance` for its explicit `BARK_CHROMIUM_CHECKOUT`
+when the pinned tag moves within its branch.
 
 **Check the existing patch stack against both commits.** In a Bark
 qualification branch, set `old_src` to the previous Chromium source checkout

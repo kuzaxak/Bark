@@ -11,6 +11,7 @@
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_window_factory.h"
 #include "bark/browser/ui/bark_window_host.h"
+#include "bark/test/bark_host_test_support.h"
 #include "base/base_switches.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -48,6 +49,7 @@
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/javascript_dialogs/app_modal_dialog_view.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -291,9 +293,21 @@ class BarkWindowHostBrowserTest : public InProcessBrowserTest {
   NSView* Place(int32_t window, int32_t tab, NSView* root) {
     NSView* page = PageView(window, tab);
     EXPECT_NE(nil, page);
-    page.frame = root.bounds;
-    [root addSubview:page];
+    bark::test::PlacePage(root, page, root.bounds);
     return page;
+  }
+  // Shows `window`, makes it key and gives the keys to `contents`, as a
+  // person's click in the page does.
+  void FocusPage(int32_t window, content::WebContents* contents) {
+    ASSERT_EQ(1, barc_window_show(window));
+    [NSApp activateIgnoringOtherApps:YES];
+    bark::BarkBrowserWindow::FromBrowser(FindBrowser(window))->Activate();
+    NSWindow* ns_window =
+        HostOf(window)->widget()->GetNativeWindow().GetNativeNSWindow();
+    ASSERT_TRUE(base::test::RunUntil([&] { return ns_window.isKeyWindow; }));
+    contents->Focus();
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return contents->GetRenderWidgetHostView()->HasFocus(); }));
   }
   // A window of the app's profile `uuid`; with `owner`, the profile joins that
   // window as another client.
@@ -1077,7 +1091,8 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest,
   void* header_pointer = (__bridge void*)header;
   EXPECT_EQ(0, barc_window_attach_native_shell(peer, sidebar_pointer));
   EXPECT_EQ(0, barc_window_native_shell_is_owned(peer, sidebar_pointer));
-  EXPECT_EQ(0, barc_window_native_shell_is_owned(peer, nullptr));
+  // Ownership reads the app's root, and none is attached yet.
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(peer, nullptr));
   EXPECT_EQ(0, barc_window_set_native_header(peer, sidebar_pointer, nullptr,
                                              header_pointer, 40));
   EXPECT_EQ(0, barc_window_detach_native_shell_if_owned(peer, sidebar_pointer));
@@ -1323,25 +1338,24 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, OccludedWindowHidesPage) {
 
 IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, WindowHostCallsRefuseBadInput) {
   const int32_t peer = OpenHostWindow();
-  const int32_t old_path = browser()->GetSessionID().id();
-  const int32_t old_tab = barc_window_tab_at(old_path, 0);
+  const int32_t initial = browser()->GetSessionID().id();
+  const int32_t initial_tab = barc_window_tab_at(initial, 0);
   NSView* root = [[NSView alloc] init];
   EXPECT_EQ(0, barc_window_set_root_view(peer, nullptr));
   EXPECT_EQ(0, barc_window_set_root_view(-1, (__bridge void*)root));
-  EXPECT_EQ(0, barc_window_set_root_view(old_path, (__bridge void*)root));
-  EXPECT_EQ(nullptr, barc_tab_native_view(old_path, old_tab));
-  EXPECT_EQ(nullptr, barc_tab_native_view(peer, old_tab));
+  // The initial window is a Bark window too; another window's tab is not.
+  EXPECT_NE(nullptr, barc_tab_native_view(initial, initial_tab));
+  EXPECT_EQ(nullptr, barc_tab_native_view(peer, initial_tab));
   EXPECT_EQ(nullptr, barc_tab_native_view(peer, 0));
   HostEvents events;
   EXPECT_EQ(0u, barc_window_host_observe(peer, nullptr, &events));
-  EXPECT_EQ(0u, barc_window_host_observe(old_path, &HostEvents::Receive, &events));
   EXPECT_EQ(0u, barc_window_host_observe(-1, &HostEvents::Receive, &events));
   barc_window_host_unobserve(0);
   barc_window_host_unobserve(12345);
   BarcWindowChrome chrome = {.size = sizeof(BarcWindowChrome),
                              .titlebar_height = 48,
                              .leading_inset = 13};
-  EXPECT_EQ(0, barc_window_set_chrome(old_path, &chrome));
+  EXPECT_EQ(0, barc_window_set_chrome(-1, &chrome));
   EXPECT_EQ(1, barc_window_set_root_view(peer, (__bridge void*)root));
 }
 
@@ -1428,6 +1442,7 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, FullscreenEventsFollowThePage)
   const int32_t tab = OpenPage(peer, root, "/title1.html");
   Place(peer, tab, root);
   auto* contents = TabContents(tab);
+  ASSERT_NO_FATAL_FAILURE(FocusPage(peer, contents));
   HostEvents events;
   ASSERT_TRUE(events.Observe(peer));
   ASSERT_TRUE(content::ExecJs(contents, "document.body.requestFullscreen();"));
@@ -1451,6 +1466,7 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest,
   const int32_t tab = OpenPage(peer, root, "/title1.html");
   Place(peer, tab, root);
   auto* contents = TabContents(tab);
+  ASSERT_NO_FATAL_FAILURE(FocusPage(peer, contents));
   auto* browser = FindBrowser(peer);
   HostEvents events;
   ASSERT_TRUE(events.Observe(peer));
@@ -1506,23 +1522,22 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, ChromeMetricsMoveLights) {
 }
 
 IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, LightsGreyUntilHovered) {
-  NSWindow* old_path =
+  NSWindow* initial =
       browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   const int32_t peer = OpenHostWindow();
   NSWindow* window =
       HostOf(peer)->widget()->GetNativeWindow().GetNativeNSWindow();
   AdmitWindow(peer);
   ASSERT_EQ(1, barc_window_show(peer));
-  for (NSWindow* key : {old_path, window}) {
+  for (NSWindow* key : {initial, window}) {
     [NSApp activateIgnoringOtherApps:YES];
     [key makeKeyAndOrderFront:nil];
     ASSERT_TRUE(base::test::RunUntil(
         [&] { return key.isKeyWindow && [key _hasActiveAppearance]; }));
     for (NSWindowButton type : {NSWindowCloseButton, NSWindowMiniaturizeButton,
                                 NSWindowZoomButton}) {
-      EXPECT_EQ(key == old_path,
-                [key _hasActiveAppearanceForStandardWindowButton:type])
-          << (key == window ? "host " : "old path ") << type;
+      EXPECT_FALSE([key _hasActiveAppearanceForStandardWindowButton:type])
+          << (key == window ? "host " : "initial ") << type;
     }
   }
 }
@@ -1534,7 +1549,8 @@ IN_PROC_BROWSER_TEST_F(BarkWindowHostBrowserTest, WindowChromeRefusesBadInput) {
                                  .leading_inset = 13};
   EXPECT_EQ(0, barc_window_set_chrome(peer, nullptr));
   EXPECT_EQ(0, barc_window_set_chrome(-1, &good));
-  EXPECT_EQ(0, barc_window_set_chrome(browser()->GetSessionID().id(), &good));
+  // The initial window is a Bark window too.
+  EXPECT_EQ(1, barc_window_set_chrome(browser()->GetSessionID().id(), &good));
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double inf = std::numeric_limits<double>::infinity();
   for (BarcWindowChrome bad :

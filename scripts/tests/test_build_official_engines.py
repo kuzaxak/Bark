@@ -15,6 +15,12 @@ builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
 
 
+OLD = ("1" * 40, "159.0.8154.58")
+NEW = ("2" * 40, "159.0.8154.59")
+NEWER = ("3" * 40, "159.0.8154.60")
+OTHER_BRANCH = ("4" * 40, "160.0.8200.1")
+
+
 class RunnerEngineTests(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -22,6 +28,11 @@ class RunnerEngineTests(unittest.TestCase):
         self.scratch = Path(scratch.name)
         self.checkout = self.scratch / "checkout"
         self.state = self.checkout / ".bark-runner-recipe.json"
+        self.chromium = {None: OLD}
+        recipe = patch.object(builder, "recipe_chromium",
+                              side_effect=lambda revision=None: self.chromium.get(revision, self.chromium[None]))
+        recipe.start()
+        self.addCleanup(recipe.stop)
 
     def test_prepare_adopt_and_advance_recipe(self):
         with patch.object(builder, "run") as run:
@@ -53,6 +64,51 @@ class RunnerEngineTests(unittest.TestCase):
             builder.prepare_checkout(self.checkout, "retry", "second", 6)
             self.assertEqual(run.call_args.args[6:8], ("--from-revision", "base"))
             self.assertEqual(builder.read_state(self.state), {"applied": {"revision": "retry", "overlay": "second"}})
+
+    def test_same_branch_pin_change_advances_the_explicit_checkout(self):
+        with patch.object(builder, "run") as run:
+            builder.prepare_checkout(self.checkout, "base", "first", 6)
+            self.chromium.update({"base": OLD, None: NEW})
+            builder.prepare_checkout(self.checkout, "security-update", "first", 6)
+            args = run.call_args.args
+            self.assertEqual(args[3:8], ("advance", "--checkout", self.checkout, "--from-revision", "base"))
+            self.assertEqual(builder.read_state(self.state), {"applied": {"revision": "security-update", "overlay": "first"}})
+
+            run.reset_mock()
+            self.chromium["security-update"] = NEW
+            builder.prepare_checkout(self.checkout, "shell-only", "first", 6)
+            run.assert_not_called()
+
+            self.chromium[None] = NEWER
+            builder.prepare_checkout(self.checkout, "with-fix", "second", 6)
+            self.assertEqual(run.call_args.args[3:8], ("advance", "--checkout", self.checkout,
+                                                       "--from-revision", "security-update"))
+
+    def test_interrupted_advance_resumes_and_refuses_another_pin(self):
+        with patch.object(builder, "run") as run:
+            builder.prepare_checkout(self.checkout, "base", "first", 6)
+            self.chromium.update({"base": OLD, "failed": NEW, None: NEW})
+            run.side_effect = subprocess.CalledProcessError(1, "advance")
+            with self.assertRaises(subprocess.CalledProcessError):
+                builder.prepare_checkout(self.checkout, "failed", "first", 6)
+            self.chromium[None] = NEWER
+            with self.assertRaisesRegex(ValueError, "interrupted preparation for failed"):
+                builder.prepare_checkout(self.checkout, "newer", "first", 6)
+
+            self.chromium[None] = NEW
+            run.side_effect = None
+            builder.prepare_checkout(self.checkout, "retry", "first", 6)
+            self.assertEqual(run.call_args.args[3:8], ("advance", "--checkout", self.checkout,
+                                                       "--from-revision", "base"))
+            self.assertEqual(builder.read_state(self.state), {"applied": {"revision": "retry", "overlay": "first"}})
+
+    def test_pin_change_to_another_branch_keeps_the_update_path(self):
+        with patch.object(builder, "run") as run:
+            builder.prepare_checkout(self.checkout, "base", "first", 6)
+            self.chromium.update({"base": OLD, None: OTHER_BRANCH})
+            builder.prepare_checkout(self.checkout, "next-branch", "first", 6)
+            self.assertEqual(run.call_args.args[3:8], ("update", "--checkout", self.checkout,
+                                                       "--from-revision", "base"))
 
     def test_two_builds_are_sequential_and_warm_sdk_hits_skip_compile(self):
         args = SimpleNamespace(

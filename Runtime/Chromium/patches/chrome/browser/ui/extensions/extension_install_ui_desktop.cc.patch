@@ -1,28 +1,17 @@
 diff --git a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
-index ec7bb0a0c8..5a297f7b3e 100644
+index 8214047a40..c32a61e7cd 100644
 --- a/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
 +++ b/chrome/browser/ui/extensions/extension_install_ui_desktop.cc
-@@ -137,12 +137,15 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
+@@ -138,7 +138,7 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
    if (!extension->is_app()) {
      SkBitmap icon_to_use = icon ? *icon : SkBitmap();
      extensions::TriggerPostInstallDialog(
 -        profile(), extension, icon_to_use,
 +        current_profile, extension, icon_to_use,
          base::BindOnce(
--            [](BrowserWindowInterface* bwi) {
--              return bwi->GetActiveTabInterface()->GetContents();
-+            [](base::WeakPtr<BrowserWindowInterface> bwi)
-+                -> content::WebContents* {
-+              return bwi && bwi->GetActiveTabInterface()
-+                         ? bwi->GetActiveTabInterface()->GetContents()
-+                         : nullptr;
-             },
--            browser_window),
-+            browser_window->GetWeakPtr()),
-         base::BindOnce(
-             [](const extensions::ExtensionId& extension_id,
-                base::WeakPtr<content::WebContents> web_contents) {
-@@ -160,7 +163,8 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
+             [](base::WeakPtr<BrowserWindowInterface> bwi)
+                 -> content::WebContents* {
+@@ -167,7 +167,8 @@ void ExtensionInstallUIDesktop::OnInstallSuccess(
                  extensions_container->ShowPinnedByDefaultIPH(extension_id);
                }
              },

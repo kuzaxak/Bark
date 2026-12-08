@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "bark/bridge/barc_bridge.h"
+#include "bark/bridge/barc_runtime_startup.h"
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_command_policy.h"
 #include "bark/browser/ui/bark_native_widget_mac.h"
@@ -18,7 +19,9 @@
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/accelerator_table.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
@@ -27,8 +30,10 @@
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "components/enterprise/buildflags/buildflags.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"
 #include "chrome/browser/ui/browser_window_state.h"
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
@@ -56,6 +61,30 @@ namespace bark {
 namespace {
 constexpr char kBarkWindowHostKey[] = "__BARK_WINDOW_HOST__";
 constexpr int kTrailingAnchorInset = 8;
+
+// Whether closing `browser` can show a beforeunload prompt, as opposed to only
+// running unload handlers.
+bool MayPromptBeforeUnload(BrowserWindowInterface* browser) {
+  auto* strip = browser->GetTabStripModel();
+  for (int i = 0; i < strip->count(); ++i) {
+    auto* contents = strip->GetWebContentsAt(i);
+    if (DevToolsWindow::NeedsToInterceptBeforeUnload(contents)) {
+      return true;
+    }
+    bool listening = false;
+    contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+        [&listening](content::RenderFrameHost* frame) {
+          listening |= frame->IsRenderFrameLive() &&
+                       frame->GetSuddenTerminationDisablerState(
+                           blink::mojom::SuddenTerminationDisablerType::
+                               kBeforeUnloadHandler);
+        });
+    if (listening) {
+      return true;
+    }
+  }
+  return false;
+}
 }  // namespace
 
 // Tells the host when the page view it last saw selected changes its frame:
@@ -349,6 +378,9 @@ BarkWindowHost::BarkWindowHost(BarkBrowserWindow* first_client)
   widget_->AddObserver(this);
   widget_->SetNativeWindowProperty(kBarkWindowHostKey, this);
   for (const AcceleratorMapping& mapping : GetAcceleratorList()) {
+    if (barc::ApplicationOwnsKeyCommand(mapping.command_id)) {
+      continue;
+    }
     widget_->GetFocusManager()->RegisterAccelerator(
         ui::Accelerator(mapping.keycode, mapping.modifiers),
         ui::AcceleratorManager::kNormalPriority, this);
@@ -689,6 +721,13 @@ bool BarkWindowHost::IsPageMounted(content::WebContents* contents) const {
          [page isDescendantOf:root] && !page.hiddenOrHasHiddenAncestor;
 }
 
+bool BarkWindowHost::IsSelectedPageHidden() const {
+  auto* contents =
+      selected_ ? selected_->browser()->GetTabStripModel()->GetActiveWebContents()
+                : nullptr;
+  return contents && !IsPageMounted(contents);
+}
+
 void BarkWindowHost::FocusSelectedPage() {
   if (selected_ && IsNativeSpacePageSuppressed(selected_->browser())) {
     return;
@@ -839,6 +878,7 @@ bool BarkWindowHost::AcceleratorPressed(const ui::Accelerator& accelerator) {
   for (const AcceleratorMapping& mapping : GetAcceleratorList()) {
     if (accelerator == ui::Accelerator(mapping.keycode, mapping.modifiers) &&
         HostWindowOffersCommand(mapping.command_id) &&
+        !(barc::IsPageCommand(mapping.command_id) && IsSelectedPageHidden()) &&
         chrome::IsCommandEnabled(browser, mapping.command_id)) {
       return chrome::ExecuteCommand(browser, mapping.command_id);
     }
@@ -850,7 +890,26 @@ bool BarkWindowHost::CanHandleAccelerators() const {
   return !closing_ && selected_ && !selected_->browser()->IsDeleteScheduled();
 }
 
+void BarkWindowHost::OnWidgetVisibilityChanged(views::Widget* widget,
+                                               bool visible) {
+  if (!visible && close_warning_observation_.IsObservingSource(widget)) {
+    OnCloseWarningDismissed();
+  }
+}
+
 void BarkWindowHost::OnWidgetDestroying(views::Widget* widget) {
+  if (close_warning_observation_.IsObservingSource(widget)) {
+    OnCloseWarningDismissed();
+    return;
+  }
+  // Every client's close is admitted before the first one loses its tabs and
+  // its observers query another client of this window.
+  for (auto& client : clients_) {
+    UnloadController::From(client->browser())->OnNativeWindowDestroying();
+  }
+  close_weak_factory_.InvalidateWeakPtrs();
+  close_warning_observation_.Reset();
+  close_phase_ = ClosePhase::kCommitted;
   if (widget->GetFocusManager()) {
     widget->GetFocusManager()->UnregisterAccelerators(this);
   }
@@ -862,6 +921,26 @@ void BarkWindowHost::OnWidgetDestroying(views::Widget* widget) {
       nullptr;
 }
 
+void BarkWindowHost::OnWidgetDestroyed(views::Widget* widget) {
+  if (widget != widget_.get()) {
+    return;
+  }
+  // The native window is gone: every client closes now, without prompts.
+  scoped_refptr<BarkWindowHost> keep_alive(this);
+  std::vector<base::WeakPtr<BrowserWindowInterface>> browsers;
+  for (auto& client : clients_) {
+    browsers.push_back(client->browser()->GetWeakPtr());
+  }
+  for (const auto& browser : browsers) {
+    if (browser && !browser->IsDeleteScheduled()) {
+      auto* controller = UnloadController::From(browser.get());
+      controller->CommitNativeWindowGroupClose();
+      controller->set_force_skip_warning_user_on_close(true);
+      controller->OnWindowClosing();
+    }
+  }
+}
+
 void BarkWindowHost::ArmClose() {
   widget_->MakeCloseSynchronous(base::BindOnce(
       &BarkWindowHost::OnCloseRequested, weak_factory_.GetWeakPtr()));
@@ -869,14 +948,11 @@ void BarkWindowHost::ArmClose() {
 
 void BarkWindowHost::OnCloseRequested(views::Widget::ClosedReason reason) {
   ArmClose();
+  if (closing_) {
+    return;
+  }
   if (clients_.size() > 1) {
-    for (auto& client : clients_) {
-      if (UnloadController::From(client->browser())
-              ->is_attempting_to_close_browser()) {
-        return;
-      }
-    }
-    CloseClients();
+    BeginPhysicalClose();
     return;
   }
   scoped_refptr<BarkWindowHost> keep_alive(this);
@@ -891,47 +967,286 @@ void BarkWindowHost::OnCloseRequested(views::Widget::ClosedReason reason) {
   }
 }
 
-void BarkWindowHost::CloseClients() {
-  scoped_refptr<BarkWindowHost> keep_alive(this);
-  std::vector<base::WeakPtr<BarkBrowserWindow>> clients;
-  for (auto& client : clients_) {
-    clients.push_back(client->GetWeakPtr());
+void BarkWindowHost::BeginPhysicalClose() {
+  if (close_phase_ != ClosePhase::kIdle || closing_ ||
+      browser_shutdown::IsTryingToQuit()) {
+    return;
   }
-  for (auto& client : clients) {
-    if (client && !closing_ &&
-        UnloadController::From(client->browser())->RunBeforeUnloadForShutdown(
-            false, base::BindRepeating(&BarkWindowHost::OnClientsCloseConfirmed,
-                                       weak_factory_.GetWeakPtr()))) {
+  for (auto& client : clients_) {
+    auto* browser = client->browser();
+    if (!UnloadController::From(browser)->AcquireNativeWindowGroupClose(
+            base::BindOnce(&BarkWindowHost::CancelPhysicalClose,
+                           close_weak_factory_.GetWeakPtr()))) {
+      CancelPhysicalClose();
+      return;
+    }
+    close_participants_.push_back(browser->GetWeakPtr());
+  }
+  close_phase_ = ClosePhase::kWarnings;
+  close_index_ = 0;
+  barc::BrowserDiscoveryChanged();
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&BarkWindowHost::ContinuePhysicalClose,
+                                close_weak_factory_.GetWeakPtr()));
+}
+
+bool BarkWindowHost::CloseParticipantsAreCurrent() const {
+  if (closing_ || close_participants_.size() != clients_.size()) {
+    return false;
+  }
+  for (const auto& browser : close_participants_) {
+    if (!browser || browser->IsDeleteScheduled()) {
+      return false;
+    }
+    auto* window = BarkBrowserWindow::FromBrowser(browser.get());
+    if (!window || window->host() != this ||
+        !std::ranges::contains(clients_, window) ||
+        UnloadController::From(browser.get())->GetBrowserClosingStatus() ==
+            BrowserWindowInterface::ClosingStatus::kDeniedByPolicy) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void BarkWindowHost::ContinuePhysicalClose() {
+  if (close_phase_ == ClosePhase::kIdle ||
+      close_phase_ == ClosePhase::kCommitted || close_waiting_) {
+    return;
+  }
+  if (!CloseParticipantsAreCurrent()) {
+    CancelPhysicalClose();
+    return;
+  }
+  scoped_refptr<BarkWindowHost> keep_alive(this);
+  auto alive = close_weak_factory_.GetWeakPtr();
+  while (close_index_ < close_participants_.size()) {
+    const size_t index = close_index_++;
+    auto browser = close_participants_[index];
+    auto* controller = UnloadController::From(browser.get());
+    if (close_phase_ == ClosePhase::kWarnings) {
+      bool profile_warned = false;
+      for (size_t previous = 0; previous < index; ++previous) {
+        profile_warned |= close_participants_[previous]->GetProfile() ==
+                          browser->GetProfile();
+      }
+      if (profile_warned) {
+        continue;
+      }
+      std::vector<BrowserWindowInterface*> group;
+      for (const auto& participant : close_participants_) {
+        group.push_back(participant.get());
+      }
+      int blocking_downloads = 0;
+      const bool needs_warning =
+          !controller->force_skip_warning_user_on_close() &&
+          browser->GetProfile()->IsOffTheRecord() &&
+          controller->OkToCloseWithInProgressDownloads(&blocking_downloads,
+                                                       group) !=
+              UnloadController::DownloadCloseType::kOk;
+      if (needs_warning &&
+          !Select(BarkBrowserWindow::FromBrowser(browser.get()))) {
+        if (alive) {
+          CancelPhysicalClose();
+        }
+        return;
+      }
+      if (!alive) {
+        return;
+      }
+      if (!CloseParticipantsAreCurrent()) {
+        CancelPhysicalClose();
+        return;
+      }
+      close_waiting_ = true;
+      const auto result = UnloadController::From(browser.get())
+                              ->MaybeWarnBeforeClosing(
+                                  base::BindOnce(
+                                      [](base::WeakPtr<BarkWindowHost> host,
+                                         size_t index,
+                                         UnloadController::WarnBeforeClosingResult
+                                             result) {
+                                        if (host) {
+                                          host->OnCloseWarning(
+                                              index,
+                                              result == UnloadController::
+                                                            WarnBeforeClosingResult::
+                                                                kOkToClose);
+                                        }
+                                      },
+                                      close_weak_factory_.GetWeakPtr(), index),
+                                  group);
+      if (!alive) {
+        return;
+      }
+      if (result == UnloadController::WarnBeforeClosingResult::kDoNotClose) {
+        return;
+      }
+      close_waiting_ = false;
+    } else {
+      if (controller->TabsNeedBeforeUnloadFired() &&
+          MayPromptBeforeUnload(browser.get()) &&
+          !Select(BarkBrowserWindow::FromBrowser(browser.get()))) {
+        if (alive) {
+          CancelPhysicalClose();
+        }
+        return;
+      }
+      if (!alive) {
+        return;
+      }
+      if (!CloseParticipantsAreCurrent()) {
+        CancelPhysicalClose();
+        return;
+      }
+      close_waiting_ = true;
+      if (UnloadController::From(browser.get())
+              ->RunBeforeUnloadForShutdown(
+                  false,
+                  base::BindRepeating(&BarkWindowHost::OnCloseBeforeUnload,
+                                      close_weak_factory_.GetWeakPtr(), index),
+                  UnloadController::BeforeUnloadPurpose::kNativeWindowGroup)) {
+        return;
+      }
+      if (!alive) {
+        return;
+      }
+      close_waiting_ = false;
+    }
+    if (!CloseParticipantsAreCurrent()) {
+      CancelPhysicalClose();
       return;
     }
   }
+  if (close_phase_ == ClosePhase::kWarnings) {
+    close_phase_ = ClosePhase::kBeforeUnload;
+    close_index_ = 0;
+    ContinuePhysicalClose();
+    return;
+  }
+  // A handler may have appeared while another client's prompt was showing.
+  for (const auto& browser : close_participants_) {
+    if (UnloadController::From(browser.get())->TabsNeedBeforeUnloadFired()) {
+      close_index_ = 0;
+      ContinuePhysicalClose();
+      return;
+    }
+  }
+  CommitPhysicalClose();
+}
+
+void BarkWindowHost::OnCloseWarning(size_t index, bool proceed) {
+  if (close_phase_ != ClosePhase::kWarnings || !close_waiting_ ||
+      close_index_ != index + 1) {
+    return;
+  }
+  if (!proceed || !CloseParticipantsAreCurrent()) {
+    CancelPhysicalClose();
+    return;
+  }
+  auto* window =
+      BarkBrowserWindow::FromBrowser(close_participants_[index].get());
+  auto warning = window->pending_download_warning();
+  if (warning && warning->IsVisible()) {
+    // Accepting runs before the warning hides; the next prompt must not take
+    // the window while this one still holds it.
+    close_warning_observation_.Observe(warning.get());
+    return;
+  }
+  OnCloseWarningDismissed();
+}
+
+void BarkWindowHost::OnCloseWarningDismissed() {
+  close_warning_observation_.Reset();
+  if (close_phase_ != ClosePhase::kWarnings || !close_waiting_) {
+    return;
+  }
+  if (!CloseParticipantsAreCurrent()) {
+    CancelPhysicalClose();
+    return;
+  }
+  close_waiting_ = false;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(
+      FROM_HERE, base::BindOnce(&BarkWindowHost::ContinuePhysicalClose,
+                                close_weak_factory_.GetWeakPtr()));
+}
+
+void BarkWindowHost::OnCloseBeforeUnload(size_t index, bool proceed) {
+  if (close_phase_ != ClosePhase::kBeforeUnload || !close_waiting_ ||
+      close_index_ != index + 1) {
+    return;
+  }
+  close_waiting_ = false;
+  if (!proceed || !CloseParticipantsAreCurrent()) {
+    CancelPhysicalClose();
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&BarkWindowHost::ContinuePhysicalClose,
+                                close_weak_factory_.GetWeakPtr()));
+}
+
+void BarkWindowHost::CommitPhysicalClose() {
+  if (!CloseParticipantsAreCurrent()) {
+    CancelPhysicalClose();
+    return;
+  }
+  scoped_refptr<BarkWindowHost> keep_alive(this);
+  auto alive = close_weak_factory_.GetWeakPtr();
+  const auto participants = close_participants_;
+  for (const auto& browser : participants) {
+    UnloadController::From(browser.get())->CommitNativeWindowGroupClose();
+  }
+  close_phase_ = ClosePhase::kCommitted;
+  barc::BrowserDiscoveryChanged();
   if (widget_ && !closing_) {
     widget_->Hide();
   }
-  for (auto& client : clients) {
-    if (client) {
-      client->Close();
+  for (const auto& browser : participants) {
+    if (!alive) {
+      return;
+    }
+    if (browser) {
+      UnloadController::From(browser.get())->OnWindowClosing();
     }
   }
 }
 
-void BarkWindowHost::OnClientsCloseConfirmed(bool proceed) {
-  if (proceed) {
-    CloseClients();
-    return;
+void BarkWindowHost::CancelUncommittedClose() {
+  if (close_phase_ != ClosePhase::kIdle &&
+      close_phase_ != ClosePhase::kCommitted) {
+    CancelPhysicalClose();
   }
-  if (resetting_close_) {
-    return;
-  }
+}
+
+void BarkWindowHost::CancelPhysicalClose() {
+  close_warning_observation_.Reset();
+  close_weak_factory_.InvalidateWeakPtrs();
   scoped_refptr<BarkWindowHost> keep_alive(this);
-  base::AutoReset<bool> resetting(&resetting_close_, true);
-  std::vector<base::WeakPtr<BarkBrowserWindow>> clients;
-  for (auto& client : clients_) {
-    clients.push_back(client->GetWeakPtr());
+  auto cancellation = close_weak_factory_.GetWeakPtr();
+  const auto participants = std::exchange(close_participants_, {});
+  close_index_ = 0;
+  close_waiting_ = false;
+  close_phase_ = ClosePhase::kIdle;
+  for (const auto& browser : participants) {
+    if (browser && !browser->IsDeleteScheduled()) {
+      UnloadController::From(browser.get())->CancelNativeWindowGroupClose();
+      if (!cancellation) {
+        return;
+      }
+    }
   }
-  for (auto& client : clients) {
-    if (client) {
-      UnloadController::From(client->browser())->ResetBeforeUnloadForShutdown();
+  barc::BrowserDiscoveryChanged();
+  // Every client is idle again before any of them reports the refusal, whose
+  // observers may close this window.
+  for (const auto& browser : participants) {
+    if (browser && !browser->IsDeleteScheduled()) {
+      UnloadController::From(browser.get())
+          ->NotifyWindowCloseCancelled(
+              BrowserWindowInterface::ClosingStatus::kDeniedByUser);
+      if (!cancellation || close_phase_ != ClosePhase::kIdle) {
+        return;
+      }
     }
   }
 }

@@ -1,8 +1,8 @@
 diff --git a/chrome/browser/profiles/profile_manager.h b/chrome/browser/profiles/profile_manager.h
-index 5f49c6e87f..a35291a076 100644
+index b6939237e5..e65c6d49a5 100644
 --- a/chrome/browser/profiles/profile_manager.h
 +++ b/chrome/browser/profiles/profile_manager.h
-@@ -265,6 +265,11 @@ class ProfileManager : public Profile::Delegate {
+@@ -268,6 +268,11 @@ class ProfileManager : public Profile::Delegate {
    // fully initialized, return a pointer to the corresponding Profile object;
    // otherwise return null.
    Profile* GetProfileByPath(const base::FilePath& path) const;
@@ -12,9 +12,9 @@ index 5f49c6e87f..a35291a076 100644
 +  // The context has left profiles_info_ but is still owned by ProfileDestroyer.
 +  bool IsProfilePendingDestruction(const base::FilePath& path) const;
  
- #if !BUILDFLAG(IS_ANDROID)
    // Asynchronously creates a new profile in the next available multiprofile
-@@ -293,6 +298,19 @@ class ProfileManager : public Profile::Delegate {
+   // directory. Directories are named "profile_1", "profile_2", etc., in
+@@ -295,6 +300,19 @@ class ProfileManager : public Profile::Delegate {
    // Returns the full path to be used for guest profiles.
    static base::FilePath GetGuestProfilePath();
  

@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index 28b124a..56e949b 100644
+index 70d13eabe6..f038ffb998 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 @@ -38,6 +38,16 @@
@@ -19,7 +19,7 @@ index 28b124a..56e949b 100644
  #include "chrome/app/chrome_command_ids.h"
  #include "chrome/app/vector_icons/vector_icons.h"
  #include "chrome/browser/app_mode/app_mode_utils.h"
-@@ -249,6 +259,7 @@
+@@ -251,6 +261,7 @@
  #include "content/public/browser/spare_render_process_host_manager.h"
  #include "content/public/browser/ssl_status.h"
  #include "content/public/browser/web_contents.h"
@@ -27,7 +27,7 @@ index 28b124a..56e949b 100644
  #include "content/public/common/buildflags.h"
  #include "content/public/common/referrer.h"
  #include "content/public/common/url_constants.h"
-@@ -423,6 +434,170 @@ using extensions::MenuManager;
+@@ -426,6 +437,170 @@ using extensions::MenuManager;
  
  namespace {
  
@@ -198,23 +198,23 @@ index 28b124a..56e949b 100644
  constexpr int kMaxContentCustomCommands = 1000;
  constexpr int IDC_CONTENT_CONTEXT_CUSTOM_LAST =
      IDC_CONTENT_CONTEXT_CUSTOM_FIRST + kMaxContentCustomCommands;
-@@ -686,13 +861,14 @@ int UmaEnumForCommand(int key, UmaEnumIdLookupType type) {
-        {IDC_CONTENT_CONTEXT_CONTEXTUAL_TASKS_SUBMENU, 171},
+@@ -707,13 +882,14 @@ int UmaEnumForCommand(int key, UmaEnumIdLookupType type) {
         {IDC_CONTENT_CONTEXT_GLIC_SMART_SUGGESTION, 172},
         {IDC_CONTENT_CONTEXT_INDIGO, 173},
-+       {IDC_CONTENT_CONTEXT_OPENLINKINPEEK, 174},
+        {IDC_CONTENT_CONTEXT_BROWSE_MEMORY_BANKS, 174},
++       {IDC_CONTENT_CONTEXT_OPENLINKINPEEK, 175},
         // To add new items:
         //   - Add one more line above this comment block, using the UMA value
         //     from the line below this comment block.
         //   - Increment the UMA value in that latter line.
         //   - Add the new item to the RenderViewContextMenuItem enum in
         //     tools/metrics/histograms/metadata/ui/enums.xml.
--       {kUmaMaxValueKey, 174}});
-+       {kUmaMaxValueKey, 175}});
+-       {kUmaMaxValueKey, 175}});
++       {kUmaMaxValueKey, 176}});
    // LINT.ThenChange(//tools/metrics/histograms/metadata/ui/enums.xml:RenderViewContextMenuItem)
  
    // LINT.IfChange(ContextMenuOptionDesktop)
-@@ -1622,6 +1798,9 @@ void RenderViewContextMenu::InitMenu() {
+@@ -1661,6 +1837,9 @@ void RenderViewContextMenu::InitMenu() {
        AppendReadAnythingItem();
      }
    }
@@ -224,7 +224,7 @@ index 28b124a..56e949b 100644
  }
  
  Profile* RenderViewContextMenu::GetProfile() const {
-@@ -2021,6 +2200,12 @@ void RenderViewContextMenu::AppendLinkItems() {
+@@ -2059,6 +2238,12 @@ void RenderViewContextMenu::AppendLinkItems() {
      }
  
      if (show_open_in_new_tab) {
@@ -237,7 +237,7 @@ index 28b124a..56e949b 100644
        menu_model_.AddItemWithStringId(
            IDC_CONTENT_CONTEXT_OPENLINKNEWTAB,
            in_app ? IDS_CONTENT_CONTEXT_OPENLINKNEWTAB_INAPP
-@@ -2040,7 +2225,11 @@ void RenderViewContextMenu::AppendLinkItems() {
+@@ -2078,7 +2263,11 @@ void RenderViewContextMenu::AppendLinkItems() {
        // Opening a link in split view should also go through the same
        // constraints as opening a link in a new tab since a split view tab is a
        // new tab that is then joined with the current active tab.
@@ -250,7 +250,7 @@ index 28b124a..56e949b 100644
          tabs::TabInterface* tab =
              tabs::TabInterface::MaybeGetFromContents(GetWebContents());
          auto [string_id, icon] =
-@@ -3471,6 +3660,13 @@ void RenderViewContextMenu::AppendLiveCaptionItem() {
+@@ -3557,6 +3746,13 @@ void RenderViewContextMenu::AppendLiveCaptionItem() {
  // Menu delegate functions -----------------------------------------------------
  
  bool RenderViewContextMenu::IsCommandIdEnabled(int id) const {
@@ -264,7 +264,7 @@ index 28b124a..56e949b 100644
  #if BUILDFLAG(IS_CHROMEOS)
    // Disable context menu in locked fullscreen mode to prevent users from
    // exiting this mode (the menu is not really disabled as the user can still
-@@ -3901,6 +4097,83 @@ void RenderViewContextMenu::OpenURLWithExtraHeaders(
+@@ -3989,6 +4185,83 @@ void RenderViewContextMenu::OpenURLWithExtraHeaders(
      bool started_from_context_menu,
      base::OnceCallback<void(content::NavigationHandle&)>
          navigation_handle_callback) {
@@ -348,7 +348,7 @@ index 28b124a..56e949b 100644
    RenderViewContextMenuBase::OpenURLWithExtraHeaders(
        url, referring_url, initiator, disposition, transition, extra_headers,
        started_from_context_menu, std::move(navigation_handle_callback));
-@@ -3937,6 +4210,17 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4025,6 +4298,17 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
    }
  
    switch (id) {
@@ -364,5 +364,5 @@ index 28b124a..56e949b 100644
 +    }
 +#endif
      case IDC_CONTENT_CONTEXT_OPENLINKNEWTAB: {
-       WindowOpenDisposition new_tab_disposition =
-           WindowOpenDisposition::kNewBackgroundTab;
+       ui::mojom::WindowOpenDisposition new_tab_disposition =
+           ui::mojom::WindowOpenDisposition::kNewBackgroundTab;

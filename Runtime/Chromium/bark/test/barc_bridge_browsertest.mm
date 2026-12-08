@@ -42,6 +42,7 @@
 #include "bark/bridge/barc_bridge.h"
 #include "bark/browser/ui/bark_browser_window.h"
 #include "bark/browser/ui/bark_window_host.h"
+#include "bark/test/bark_host_test_support.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -118,6 +119,9 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/devtools/devtools_window_testing.h"
+#include "ui/gfx/mac/coordinate_conversion.h"
+#include "ui/base/test/ui_controls.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
 #include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/prerender_test_util.h"
@@ -299,6 +303,10 @@
 #include "ui/views/window/dialog_delegate.h"
 #include "ui/views/widget/widget_observer.h"
 #include "url/gurl.h"
+
+using bark::test::MountSelectedHostPage;
+using bark::test::PlacePanes;
+using bark::test::SelectAndMountPage;
 
 @interface BarcReentrantNativeView : NSView
 @property(copy) void (^onMove)(NSView*);
@@ -615,26 +623,6 @@ class UploadSelectionListener : public content::FileSelectListener {
   void FileSelectionCanceled() override { ++cancelled; }
 };
 
-class ViewOwnerDeletionObserver : public views::ViewObserver {
- public:
-  ViewOwnerDeletionObserver(BrowserWindowInterface* browser, BrowserView* view)
-      : browser_(browser) {
-    observation_.Observe(view);
-  }
-  void OnViewIsDeleting(views::View*) override {
-    EXPECT_EQ(nullptr, BrowserView::Get(browser_->GetUnownedUserDataHost()));
-    EXPECT_EQ(nullptr, BrowserView::GetBrowserViewForBrowser(browser_));
-    observation_.Reset();
-    browser_ = nullptr;
-    deleted_ = true;
-  }
-  bool deleted() const { return deleted_; }
-
- private:
-  raw_ptr<BrowserWindowInterface> browser_;
-  bool deleted_ = false;
-  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
-};
 // A source reinsertion observer may legally select a different destination tab.
 class SelectDestinationOnSourceInsert : public TabStripModelObserver {
  public:
@@ -1045,7 +1033,8 @@ IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest, BrowserLookupUsesLogicalOwner) {
-  EXPECT_EQ(nullptr, BrowserView::GetBrowserViewForBrowser(nullptr));
+  EXPECT_EQ(nullptr, bark::BarkBrowserWindow::FromBrowser(nullptr));
+  EXPECT_EQ(nullptr, bark::BarkWindowHost::ForBrowser(nullptr));
   using Result = base::test::TestFuture<barc_profile_status, int32_t>;
   Result opened;
   barc_profile_open_window(
@@ -1060,41 +1049,71 @@ IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest, BrowserLookupUsesLogicalOwner) {
       SessionID::FromSerializedValue(peer_id));
   ASSERT_NE(nullptr, peer);
   EXPECT_NE(browser()->GetProfile(), peer->GetProfile());
-  auto* first_view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto* peer_view = BrowserView::GetBrowserViewForBrowser(peer);
-  ASSERT_NE(nullptr, first_view);
-  ASSERT_NE(nullptr, peer_view);
-  ASSERT_NE(first_view, peer_view);
-  auto* widget = first_view->GetWidget();
-  void* original =
-      widget->GetNativeWindowProperty(BrowserView::kBrowserViewKey);
-  // Deliberately conflict physical metadata without sharing/moving widgets.
+  auto* first_window = bark::BarkBrowserWindow::FromBrowser(browser());
+  auto* peer_window = bark::BarkBrowserWindow::FromBrowser(peer);
+  ASSERT_NE(nullptr, first_window);
+  ASSERT_NE(nullptr, peer_window);
+  ASSERT_NE(first_window, peer_window);
+  auto* first_host = first_window->host();
+  auto* peer_host = peer_window->host();
+  ASSERT_NE(first_host, peer_host);
+  EXPECT_EQ(first_host, bark::BarkWindowHost::ForNativeWindow(
+                            browser()->GetWindow()->GetNativeWindow()));
+  EXPECT_EQ(peer_host, bark::BarkWindowHost::ForNativeWindow(
+                           peer->GetWindow()->GetNativeWindow()));
+  // Deliberately place the first window's page in the peer's physical window.
   // This is a lookup prerequisite regression, not a composition proof.
-  widget->SetNativeWindowProperty(BrowserView::kBrowserViewKey, peer_view);
-  EXPECT_EQ(peer_view, BrowserView::GetBrowserViewForNativeWindow(
-                           widget->GetNativeWindow()));
-  EXPECT_EQ(first_view, BrowserView::GetBrowserViewForBrowser(browser()));
-  EXPECT_EQ(peer_view, BrowserView::GetBrowserViewForBrowser(peer));
-  widget->SetNativeWindowProperty(BrowserView::kBrowserViewKey, original);
+  auto* contents = browser()->tab_strip_model()->GetActiveWebContents();
+  const int32_t first_id = browser()->GetSessionID().id();
+  NSView* page = (__bridge NSView*)barc_tab_native_view(
+      first_id, barc_window_tab_at(first_id, 0));
+  ASSERT_NE(nil, page);
+  NSView* peer_root = bark::test::HostRoot(peer);
+  [peer_root addSubview:page];
+  EXPECT_EQ(peer_root.window, page.window);
+  EXPECT_EQ(browser(), tabs::TabInterface::GetFromContents(contents)
+                           ->GetBrowserWindowInterface());
+  EXPECT_EQ(first_window, bark::BarkBrowserWindow::FromBrowser(browser()));
+  EXPECT_EQ(first_host, bark::BarkWindowHost::ForBrowser(browser()));
+  EXPECT_EQ(peer_host, bark::BarkWindowHost::ForBrowser(peer));
+  [page removeFromSuperview];
 
-  ViewOwnerDeletionObserver view_deleted(peer, peer_view);
+  auto peer_alive = peer_window->GetWeakPtr();
   ui_test_utils::BrowserDestroyedObserver peer_closed(peer);
   ASSERT_EQ(1, barc_window_close(peer_id));
   peer_closed.Wait();
-  EXPECT_TRUE(view_deleted.deleted());
+  EXPECT_FALSE(peer_alive);
   EXPECT_EQ(0, barc_window_close(peer_id));
-  EXPECT_EQ(first_view, BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_EQ(first_window, bark::BarkBrowserWindow::FromBrowser(browser()));
+  EXPECT_EQ(first_host, bark::BarkWindowHost::ForBrowser(browser()));
 }
 
 // Tests warning policy inputs using real isolated Browser/Profile/download
-// objects. This does not establish shared native-window composition.
+// objects in windows of one private session, the only off-the-record windows
+// the app opens. This does not establish shared native-window composition.
 IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest,
                        GroupedOTRDownloadWarningCounting) {
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
       &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
   ASSERT_TRUE(embedded_test_server()->Start());
-  auto* first = CreateIncognitoBrowser();
-  auto* second = CreateIncognitoBrowser();
+  auto window_of = [](int32_t id) {
+    return GlobalBrowserCollection::GetInstance()->FindBrowserWithID(
+        SessionID::FromSerializedValue(id));
+  };
+  using Result = base::test::TestFuture<barc_profile_status, int32_t>;
+  Result opened;
+  barc_private_session_open_window(
+      [](barc_profile_status status, int32_t window, void* data) {
+        static_cast<Result*>(data)->SetValue(status, window);
+      },
+      &opened);
+  ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
+  const int32_t first_id = opened.Get<1>();
+  auto* first = window_of(first_id);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(first->GetProfile()->IsOffTheRecord());
+  auto* second = window_of(barc_window_new_peer(first_id));
+  ASSERT_TRUE(second);
   ASSERT_EQ(first->GetProfile(), second->GetProfile());
   auto* manager = first->GetProfile()->GetDownloadManager();
   // Lazy OTR download UI initialization resets the prompting preference.
@@ -1116,11 +1135,13 @@ IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest,
         }
       }));
   content::DownloadTestObserverInProgress progress(manager, 1);
-  ui_test_utils::NavigateToURLWithDisposition(
-      first,
-      embedded_test_server()->GetURL(
-          content::SlowDownloadHttpResponse::kKnownSizeUrl),
-      WindowOpenDisposition::kCurrentTab, ui_test_utils::BROWSER_TEST_NO_WAIT);
+  ASSERT_NE(0, barc_tab_create(
+                   first_id,
+                   embedded_test_server()
+                       ->GetURL(content::SlowDownloadHttpResponse::kKnownSizeUrl)
+                       .spec()
+                       .c_str(),
+                   0));
   progress.WaitForFinished();
   ASSERT_EQ(1u, progress.NumDownloadsSeenInState(
                     download::DownloadItem::IN_PROGRESS));
@@ -1130,10 +1151,11 @@ IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest,
             controller->OkToCloseWithInProgressDownloads(&count));
   EXPECT_EQ(0, count);
   std::array<BrowserWindowInterface*, 2> group{first, second};
-  EXPECT_EQ(UnloadController::DownloadCloseType::kLastWindowInIncognitoProfile,
+  EXPECT_EQ(UnloadController::DownloadCloseType::kLastWindowInGuestSession,
             controller->OkToCloseWithInProgressDownloads(&count, group));
   EXPECT_EQ(1, count);
-  auto* third = CreateIncognitoBrowser();
+  auto* third = window_of(barc_window_new_peer(first_id));
+  ASSERT_TRUE(third);
   ASSERT_EQ(first->GetProfile(), third->GetProfile());
   EXPECT_EQ(UnloadController::DownloadCloseType::kOk,
             controller->OkToCloseWithInProgressDownloads(&count, group));
@@ -1266,6 +1288,15 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_EQ(1, barc_window_show(work_id));
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(host->IsPageMounted(contents));
+  // Chromium refuses a chooser for a page that is not visible, and another
+  // app's window on the test machine can cover this inactive one.
+  const auto in_front = [&] {
+    [host->widget()->GetNativeWindow().GetNativeNSWindow() orderFrontRegardless];
+    return base::test::RunUntil([&] {
+      return contents->GetVisibility() == content::Visibility::VISIBLE;
+    });
+  };
+  ASSERT_TRUE(in_front());
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   ASSERT_TRUE(tab);
   auto* factory = ui::FakeSelectFileDialog::RegisterFactory();
@@ -1315,6 +1346,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_EQ(1, barc_tab_select(work_id, work_tab));
   ASSERT_NO_FATAL_FAILURE(mount(work_id, work_tab));
   active->DidBecomeInactive();
+  ASSERT_TRUE(in_front());
   auto shown = base::MakeRefCounted<UploadSelectionListener>();
   FileSelectHelper::RunFileChooser(contents->GetPrimaryMainFrame(), shown,
                                   params);
@@ -1642,6 +1674,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int32_t tab = barc_window_tab_at(work_id, 0);
   ASSERT_EQ(1, barc_tab_select(work_id, tab));
   work->GetWindow()->Show();
+  MountSelectedHostPage(work);
   auto* page = work->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(page);
   content::WaitForCopyableViewInWebContents(page);
@@ -1662,6 +1695,9 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   Navigate(personal, url);
   ASSERT_EQ(1, barc_tab_select(personal_id, barc_window_tab_at(personal_id, 0)));
   ASSERT_TRUE(personal->IsSelectedForNativeWindow());
+  MountSelectedHostPage(personal);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
   ASSERT_EQ(1, bridge->tab_renderer_state(work_id, tab, &pid, &visible));
   EXPECT_EQ(expected_pid, pid);
   EXPECT_EQ(0, visible);
@@ -1707,7 +1743,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
-                       ScreenshotCopiesHiddenRetainedViewportWithoutChangingOwner) {
+                       ScreenshotCopiesTheShownViewportWithoutChangingOwner) {
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
       [](const net::test_server::HttpRequest& request)
           -> std::unique_ptr<net::test_server::HttpResponse> {
@@ -1724,36 +1760,20 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
-  Navigate(work, embedded_test_server()->GetURL("/shot-work"));
-  auto* page = work->GetTabStripModel()->GetActiveWebContents();
-  const int32_t tab = barc_window_tab_at(work_id, 0);
-  ASSERT_EQ(1, barc_tab_select(work_id, tab));
-  work->GetWindow()->Show();
-  content::WaitForCopyableViewInWebContents(page);
-  const auto viewport = page->GetRenderWidgetHostView()->GetViewBounds().size();
-  const double viewport_scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
-  ASSERT_TRUE(content::ExecJs(page, R"(
-    window.bootstraps=1;window.unsaved='draft';window.animationFrames=0;
-    function animation(){animationFrames++;requestAnimationFrame(animation)}requestAnimationFrame(animation);
-    document.addEventListener('visibilitychange',()=>{
-      if(document.hidden){window.hiddenCount=animationFrames;domAutomationController.send('shot-hidden')}
-    });
-    document.addEventListener('freeze',()=>{window.frozenCount=animationFrames;domAutomationController.send('shot-frozen')});
-    document.addEventListener('resume',()=>domAutomationController.send('shot-resumed:'+(animationFrames===frozenCount)));
-  )"));
-  content::DOMMessageQueue lifecycle(page);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* personal = SharedWindow(personal_id);
   Navigate(personal, embedded_test_server()->GetURL("/shot-personal"));
-  ASSERT_EQ(1, barc_tab_select(personal_id, barc_window_tab_at(personal_id, 0)));
-  content::WaitForCopyableViewInWebContents(
-      personal->GetTabStripModel()->GetActiveWebContents());
-  ASSERT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
-  std::string message;
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  ASSERT_EQ("\"shot-hidden\"", message);
-  // The first copy is from an ordinary hidden, unfrozen document. Freezing it
-  // here would hide a capture path that accidentally restarts hidden painting.
+  Navigate(work, embedded_test_server()->GetURL("/shot-work"));
+  auto* page = work->GetTabStripModel()->GetActiveWebContents();
+  const int32_t tab = barc_window_tab_at(work_id, 0);
+  ASSERT_EQ(1, barc_window_select(work_id));
+  ASSERT_EQ(1, barc_tab_select(work_id, tab));
+  work->GetWindow()->Show();
+  MountSelectedHostPage(work);
+  content::WaitForCopyableViewInWebContents(page);
+  const auto viewport = page->GetRenderWidgetHostView()->GetViewBounds().size();
+  const double viewport_scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
+  ASSERT_TRUE(content::ExecJs(page, "window.bootstraps=1;window.unsaved='draft';"));
   NavigationEvents events;
   events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
   ASSERT_NE(0u, events.token);
@@ -1763,9 +1783,9 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   personal->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
   ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 2, 1200, NavigationEvents::ReceiveThumbnail));
   EXPECT_FALSE(page->IsBeingCaptured());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
-  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
-  EXPECT_FALSE(work->IsSelectedForNativeWindow());
+  EXPECT_EQ(content::Visibility::VISIBLE, page->GetVisibility());
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  EXPECT_FALSE(personal->IsSelectedForNativeWindow());
   EXPECT_EQ(0, barc_tab_capture_screenshot(events.token, 3, 1200, NavigationEvents::ReceiveThumbnail));
   ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 1; }));
   ASSERT_FALSE(events.thumbnail.empty());
@@ -1780,32 +1800,16 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const auto center = image.getColor(image.width() / 2, image.height() / 2);
   EXPECT_NEAR(SkColorGetR(center), 180, 8);
   EXPECT_NEAR(SkColorGetG(center), 40, 8);
-  EXPECT_NEAR(SkColorGetB(center), 60, 8); // Work page, never the blue selected profile.
-  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
-  EXPECT_FALSE(work->IsSelectedForNativeWindow());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_NEAR(SkColorGetB(center), 60, 8); // Work page, never the other profile's blue one.
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  EXPECT_FALSE(personal->IsSelectedForNativeWindow());
+  EXPECT_EQ(content::Visibility::VISIBLE, page->GetVisibility());
   EXPECT_FALSE(page->IsBeingCaptured());
-  EXPECT_EQ(true, content::EvalJs(page, "animationFrames===hiddenCount"));
-  // Also preserve an already-frozen document; this is additional coverage,
-  // rather than the precondition that makes the ordinary-hidden test pass.
-  page->SetPageFrozen(true);
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  ASSERT_EQ("\"shot-frozen\"", message);
-  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 20, 1200, NavigationEvents::ReceiveThumbnail));
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
-  ASSERT_FALSE(events.thumbnail.empty());
-  EXPECT_FALSE(gfx::JPEGCodec::Decode(events.thumbnail).drawsNothing());
-  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
-  EXPECT_FALSE(page->IsBeingCaptured());
-  page->SetPageFrozen(false);
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  EXPECT_EQ("\"shot-resumed:true\"", message);
   EXPECT_EQ("draft:1", content::EvalJs(page, "unsaved+':'+bootstraps"));
   // Policy is checked again after copying/encoding, not only at admission.
   ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 4, 1200, NavigationEvents::ReceiveThumbnail));
   work->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 3; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
   EXPECT_TRUE(events.thumbnail.empty());
   EXPECT_EQ(0, barc_tab_capture_screenshot(events.token, 5, 1200, NavigationEvents::ReceiveThumbnail));
   work->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, false);
@@ -1817,12 +1821,78 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     return barc_tab_capture_screenshot(events.token, 7, 1200, NavigationEvents::ReceiveThumbnail) == 1;
   }));
   Navigate(work, embedded_test_server()->GetURL("/title2.html"));
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 4; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 3; }));
   EXPECT_EQ(7u, events.thumbnail_request);
   EXPECT_TRUE(events.thumbnail.empty());
   const auto stale = events.token;
   barc_tab_unobserve(stale);events.token=0;
   EXPECT_EQ(0, barc_tab_capture_screenshot(stale, 8, 1200, NavigationEvents::ReceiveThumbnail));
+}
+
+// The app hides the page it holds while the window shows no page of its own,
+// and takes a page out of the window when it shows another one. Neither page
+// keeps a surface to copy, so the request delivers nothing, and the page is
+// neither woken nor selected.
+IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
+                       ScreenshotOfAHiddenOrRemovedPageDeliversNothing) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
+  auto* work = SharedWindow(work_id);
+  Navigate(work, embedded_test_server()->GetURL("/title1.html"));
+  auto* page = work->GetTabStripModel()->GetActiveWebContents();
+  const int32_t tab = barc_window_tab_at(work_id, 0);
+  work->GetWindow()->Show();
+  MountSelectedHostPage(work);
+  content::WaitForCopyableViewInWebContents(page);
+  ASSERT_TRUE(content::ExecJs(page, R"(
+    window.animationFrames=0;
+    function animation(){animationFrames++;requestAnimationFrame(animation)}requestAnimationFrame(animation);
+    document.addEventListener('visibilitychange',()=>{
+      if(document.hidden){window.hiddenCount=animationFrames;domAutomationController.send('shot-hidden')}
+    });
+  )"));
+  content::DOMMessageQueue lifecycle(page);
+  NavigationEvents events;
+  events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
+  ASSERT_NE(0u, events.token);
+  NSView* view = page->GetNativeView().GetNativeNSView();
+  view.hidden = YES;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
+  std::string message;
+  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
+  ASSERT_EQ("\"shot-hidden\"", message);
+  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 1, 1200, NavigationEvents::ReceiveThumbnail));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 1; }));
+  EXPECT_TRUE(events.thumbnail.empty());
+  EXPECT_FALSE(page->IsBeingCaptured());
+  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_EQ(true, content::EvalJs(page, "animationFrames===hiddenCount"));
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  view.hidden = NO;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::VISIBLE; }));
+  const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
+  auto* personal = SharedWindow(personal_id);
+  Navigate(personal, embedded_test_server()->GetURL("/title2.html"));
+  ASSERT_EQ(1, barc_window_select(personal_id));
+  MountSelectedHostPage(personal);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
+  EXPECT_EQ(nil, view.window);
+  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
+  ASSERT_EQ("\"shot-hidden\"", message);
+  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 2, 1200, NavigationEvents::ReceiveThumbnail));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
+  EXPECT_EQ(2u, events.thumbnail_request);
+  EXPECT_TRUE(events.thumbnail.empty());
+  EXPECT_FALSE(page->IsBeingCaptured());
+  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_EQ(true, content::EvalJs(page, "animationFrames===hiddenCount"));
+  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
+  EXPECT_FALSE(work->IsSelectedForNativeWindow());
+  EXPECT_EQ(tab, work->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  barc_tab_unobserve(events.token);
 }
 
 class BarcFileDownloadBrowserTest : public BarcSharedNativeWindowBrowserTest {
@@ -2481,6 +2551,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
   Navigate(work, url);
+  MountSelectedHostPage(work);
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(content::ExecJs(contents, content::JsReplace(R"(
     document.documentElement.lang='fr';
@@ -2495,6 +2566,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto* personal = SharedWindow(personal_id);
   Navigate(personal, url);
   ASSERT_EQ(1, barc_window_select(personal_id));
+  MountSelectedHostPage(personal);
   NavigationEvents events;
   const int32_t tab = barc_window_tab_at(work_id, 0);
   events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
@@ -2506,7 +2578,9 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto replied = [&](uint64_t request) {
     return std::ranges::any_of(events.translations, [=](const auto& reply) { return reply.request == request; });
   };
-  ASSERT_NE(content::Visibility::VISIBLE, contents->GetVisibility());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return contents->GetVisibility() != content::Visibility::VISIBLE;
+  }));
   contents->SetPageFrozen(true);
   // Test execution is an unfreezable renderer barrier; controller commands are
   // ordinary page work and must remain deferred until this exact page resumes.
@@ -2531,7 +2605,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ("Hello", content::EvalJs(contents, "text.textContent"));
   EXPECT_EQ("private-draft", content::EvalJs(contents, "draft.value"));
   EXPECT_EQ(3, content::EvalJs(contents, "retained()"));
-  EXPECT_TRUE(BrowserView::GetBrowserViewForBrowser(personal)->IsSelectedForNativeWindow());
+  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
   auto* child = content::ChildFrameAt(contents->GetPrimaryMainFrame(), 0);
   ASSERT_TRUE(child);
   EXPECT_EQ("This page has no title.", content::EvalJs(child, "document.body.textContent.trim()"));
@@ -2852,14 +2926,14 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_GT(background, 0);
   EXPECT_EQ(0, barc_tab_execute_command(owner, background, BARC_PAGE_DEVTOOLS_NETWORK));
   EXPECT_EQ(nullptr, DevToolsWindow::GetInstanceForInspectedWebContents(contents));
+  DevToolsWindowCreationObserver opened;
   ASSERT_EQ(1, barc_tab_execute_command(owner, tab, BARC_PAGE_DEVTOOLS_NETWORK));
   auto* inspector = DevToolsWindow::GetInstanceForInspectedWebContents(contents);
   ASSERT_TRUE(inspector);
-  // Navigation completion precedes DevTools' application/settings bootstrap.
-  // Use its existing load-completed contract before inspecting the frontend.
-  base::test::TestFuture<void> frontend_ready;
-  inspector->SetLoadCompletedCallback(frontend_ready.GetCallback());
-  ASSERT_TRUE(frontend_ready.Wait());
+  // DevTools reports load completion at document load, before its front end
+  // has registered locale data and built its UI; wait for the front end.
+  opened.WaitForLoad();
+  ASSERT_EQ(inspector, opened.devtools_window());
   auto* frontend = inspector->GetDevToolsWebContents().get();
   ASSERT_TRUE(frontend);
   ASSERT_TRUE(content::WaitForLoadStop(frontend));
@@ -3128,20 +3202,22 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       Open(kSharedWork, work_id, BARC_PROFILE_EXTENSIONS);
   auto* work_peer = SharedWindow(work_peer_id);
   ASSERT_TRUE(work_peer);
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* peer_view = BrowserView::GetBrowserViewForBrowser(work_peer);
-  auto* host = view->browser_widget();
-  const auto native_window = host->GetNativeWindow();
-  auto* work_frame = view->parent();
-  EXPECT_EQ(host, personal_view->browser_widget());
-  EXPECT_EQ(host, peer_view->browser_widget());
+  auto* work_window = bark::BarkBrowserWindow::FromBrowser(work);
+  auto* personal_window = bark::BarkBrowserWindow::FromBrowser(personal);
+  auto* peer_window = bark::BarkBrowserWindow::FromBrowser(work_peer);
+  ASSERT_TRUE(work_window && personal_window && peer_window);
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_TRUE(host);
+  auto* widget = host->widget();
+  const auto native_window = widget->GetNativeWindow();
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(personal));
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(work_peer));
   EXPECT_EQ(native_window, personal->GetWindow()->GetNativeWindow());
   EXPECT_EQ(native_window, work_peer->GetWindow()->GetNativeWindow());
   EXPECT_NE(work->GetProfile(), personal->GetProfile());
   EXPECT_EQ(work->GetProfile(), work_peer->GetProfile());
-  EXPECT_NE(view, personal_view);
-  EXPECT_NE(view->parent(), personal_view->parent());
+  EXPECT_NE(work_window, personal_window);
+  EXPECT_NE(work_window, peer_window);
   work->GetProfile()->GetPrefs()->SetBoolean(prefs::kShowHomeButton, true);
   personal->GetProfile()->GetPrefs()->SetBoolean(prefs::kShowHomeButton, false);
   auto* personal_contents =
@@ -3159,7 +3235,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(work->GetProfile(), extensions->GetBrowserContext());
   ASSERT_NO_FATAL_FAILURE(
       Navigate(work, embedded_test_server()->GetURL("/title1.html")));
-  ASSERT_EQ(1, barc_window_select(work_id));
+  SelectAndMountPage(work_id);
   ASSERT_TRUE(content::ExecJs(
       work_contents,
       "window.nativeMarker='original'; document.body.innerHTML='<input "
@@ -3169,7 +3245,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int history_count = work_contents->GetController().GetEntryCount();
   ASSERT_EQ(1200, content::EvalJs(work_contents, "scrollY"));
   for (int i = 0; i < 3; ++i) {
-    ASSERT_EQ(1, barc_window_select(personal_id));
+    SelectAndMountPage(personal_id);
     EXPECT_EQ(personal,
               GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
                   native_window));
@@ -3181,7 +3257,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       return content::EvalJs(work_contents, "document.visibilityState")
                  .ExtractString() == "hidden";
     }));
-    ASSERT_EQ(1, barc_window_select(work_id));
+    SelectAndMountPage(work_id);
     EXPECT_EQ(work,
               GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
                   native_window));
@@ -3190,24 +3266,24 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
                  .ExtractString() == "visible";
     }));
     EXPECT_EQ(work_contents, work->GetTabStripModel()->GetActiveWebContents());
-    EXPECT_EQ(work_frame, view->parent());
-    EXPECT_EQ(host, view->GetWidget());
+    EXPECT_EQ(work_window, bark::BarkBrowserWindow::FromBrowser(work));
+    EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(work));
     EXPECT_EQ("original", content::EvalJs(work_contents, "nativeMarker"));
     EXPECT_EQ("retained form", content::EvalJs(work_contents, "draft.value"));
     EXPECT_EQ(1200, content::EvalJs(work_contents, "scrollY"));
     EXPECT_EQ(history_count, work_contents->GetController().GetEntryCount());
   }
-  host->Deactivate();
+  widget->Deactivate();
   EXPECT_EQ(work, GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
                       native_window));
-  host->Hide();
+  widget->Hide();
   EXPECT_EQ(work, GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
                       native_window));
   ASSERT_EQ(1, barc_window_select(personal_id));
   EXPECT_EQ(personal,
             GlobalBrowserCollection::GetInstance()->FindBrowserWithWindow(
                 native_window));
-  host->Show();
+  widget->Show();
   ASSERT_EQ(1, barc_tab_select(work_id, barc_window_tab_at(work_id, 0)));
   EXPECT_TRUE(work->IsSelectedForNativeWindow());
   EXPECT_FALSE(personal->IsSelectedForNativeWindow());
@@ -3292,8 +3368,10 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_TRUE(personal);
   auto work_alive = work->GetWeakPtr();
   auto personal_alive = personal->GetWeakPtr();
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_TRUE(host);
   auto host_alive = host->GetWeakPtr();
+  auto* widget = host->widget();
   NavigationEvents work_events, personal_events;
   ASSERT_NE(0u, barc_tab_observe(work_id, barc_window_tab_at(work_id, 0),
                                NavigationEvents::Receive, &work_events));
@@ -3308,7 +3386,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   });
   ui_test_utils::BrowserDestroyedObserver work_closed(work);
   ui_test_utils::BrowserDestroyedObserver personal_closed(personal);
-  host->CloseNow();
+  widget->CloseNow();
   for (const auto* events : {&work_events, &personal_events}) {
     ASSERT_EQ(1u, events->Count(BARC_TAB_CLOSED));
     const auto terminal = std::find_if(events->events.begin(), events->events.end(),
@@ -3346,7 +3424,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       BrowserActiveStateManager::From(work)->RegisterDidBecomeActive(count);
   auto second =
       BrowserActiveStateManager::From(personal)->RegisterDidBecomeActive(count);
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_TRUE(host);
   auto host_alive = host->GetWeakPtr();
   int selections_before_commit = 0;
   auto count_selection = base::BindLambdaForTesting([&] {
@@ -3356,7 +3435,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto personal_selection = personal->RegisterNativeWindowSelectionChanged(count_selection);
   ui_test_utils::BrowserDestroyedObserver work_closed(work);
   ui_test_utils::BrowserDestroyedObserver personal_closed(personal);
-  host->Close();
+  host->widget()->Close();
   work_closed.Wait();
   personal_closed.Wait();
   EXPECT_EQ(0, selections_before_commit);
@@ -3508,7 +3587,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   Navigate(personal, embedded_test_server()->GetURL("/title2.html"));
   auto work_alive = work->GetWeakPtr();
   auto personal_alive = personal->GetWeakPtr();
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_TRUE(host);
   auto host_alive = host->GetWeakPtr();
   std::array<content::WebContents*, 2> pages{
       work->GetTabStripModel()->GetActiveWebContents(),
@@ -3530,7 +3610,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       base::BindLambdaForTesting([&](bool closing) {
         cancelled_application_quit |= !closing;
       }));
-  host->Close();
+  host->widget()->Close();
   auto* first = ui_test_utils::WaitForAppModalDialog();
   ASSERT_TRUE(first->is_before_unload_dialog());
   EXPECT_EQ(0u, work_events.Count(BARC_TAB_CLOSE_CANCELLED));
@@ -3571,10 +3651,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   }));
 
   ASSERT_TRUE(host_alive);
-  EXPECT_EQ(host, BrowserView::GetBrowserViewForBrowser(work_alive.get())
-                      ->browser_widget());
-  EXPECT_EQ(host, BrowserView::GetBrowserViewForBrowser(personal_alive.get())
-                      ->browser_widget());
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(work_alive.get()));
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(personal_alive.get()));
   EXPECT_EQ(pages[0], work_alive->GetTabStripModel()->GetActiveWebContents());
   EXPECT_EQ(pages[1],
             personal_alive->GetTabStripModel()->GetActiveWebContents());
@@ -3590,12 +3668,20 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
       &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
   ASSERT_TRUE(embedded_test_server()->Start());
-  const int32_t work_id = Open(kSharedWork);
+  SharedProfileResult opened;
+  barc_private_session_open_window(SharedProfileCompleted, &opened);
+  ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
+  const int32_t work_id = opened.Get<1>();
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
+  ASSERT_NE(0, barc_tab_create(work_id, "about:blank", 1));
+  MountSelectedHostPage(work);
+  ASSERT_EQ(1, barc_window_show(work_id));
   auto work_alive = work->GetWeakPtr();
-  Profile* otr_profile = work->GetProfile()->GetPrimaryOTRProfile(true);
-  BrowserWindowCreateParams params(otr_profile, true);
+  Profile* otr_profile = work->GetProfile();
+  ASSERT_TRUE(otr_profile->IsOffTheRecord());
+  // A second client of the same private session shares the window.
+  BrowserWindowCreateParams params(*otr_profile, true);
   params.native_window_owner = work->GetSessionID();
   auto* otr = CreateBrowserWindow(std::move(params));
   ASSERT_TRUE(otr);
@@ -3643,15 +3729,17 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   manager->GetAllDownloads(&initial_downloads);
   ASSERT_EQ(1u, initial_downloads.size());
   const std::string download_guid = initial_downloads.front()->GetGuid();
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
-  ASSERT_EQ(host, BrowserView::GetBrowserViewForBrowser(otr)->browser_widget());
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_TRUE(host);
+  ASSERT_EQ(host, bark::BarkWindowHost::ForBrowser(otr));
+  auto* widget = host->widget();
   auto children_before =
-      views::Widget::GetAllOwnedWidgets(host->GetNativeView());
-  host->Close();
+      views::Widget::GetAllOwnedWidgets(widget->GetNativeView());
+  widget->Close();
   base::WeakPtr<views::Widget> warning;
   ASSERT_TRUE(base::test::RunUntil([&] {
     for (const auto& child :
-         views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {
+         views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
       if (!children_before.contains(child) && child->IsVisible() &&
           views::AsViewClass<DownloadInProgressDialogView>(child->GetClientContentsView())) {
         warning = child->GetWeakPtr();
@@ -3699,9 +3787,9 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   // A second local group accepts its download warning. Preempt at its actual
   // dismissal, while accepted continuation is still pending, not by a timer.
   content::PrepContentsForBeforeUnloadTest(page);
-  host->Close();
+  widget->Close();
   ASSERT_TRUE(base::test::RunUntil([&] {
-    for (const auto& child : views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {
+    for (const auto& child : views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
       if (child->IsVisible() && views::AsViewClass<DownloadInProgressDialogView>(
                                     child->GetClientContentsView())) {
         warning = child->GetWeakPtr();
@@ -3728,7 +3816,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_TRUE(preempted_during_wait);
   EXPECT_EQ(page, second_dialog->web_contents());
   // Local group cancellation is complete before the replacement profile-family
-  // close is refused. That later abort resets both regular and OTR controllers.
+  // close is refused. That refusal then reaches only the client whose
+  // beforeunload prompt was refused; the other client ran no prompt.
   EXPECT_EQ(1u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(1u, wait_otr.Count(BARC_TAB_CLOSE_CANCELLED));
   second_dialog->view()->CancelAppModalDialog();
@@ -3736,19 +3825,104 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_TRUE(work_alive);
   ASSERT_TRUE(otr_alive);
   EXPECT_FALSE(host->HasPhysicalClosePending());
-  EXPECT_EQ(2u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
+  EXPECT_EQ(1u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(2u, wait_otr.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(0u, wait_work.Count(BARC_TAB_CLOSED));
   EXPECT_EQ(0u, wait_otr.Count(BARC_TAB_CLOSED));
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(host->HasPhysicalClosePending());
-  EXPECT_EQ(2u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
+  EXPECT_EQ(1u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(2u, wait_otr.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(0u, wait_work.Count(BARC_TAB_CLOSED));
   EXPECT_EQ(0u, wait_otr.Count(BARC_TAB_CLOSED));
   EXPECT_EQ(page, otr_alive->GetTabStripModel()->GetWebContentsAt(0));
   EXPECT_EQ("unsaved", content::EvalJs(page, "draft.value"));
   ASSERT_TRUE(content::ExecJs(page, "onbeforeunload = null;"));
+}
+
+// The app closing one client while the window's group close waits on that
+// client's download warning ends the group close, so the window closes later.
+IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
+                       ClientCloseEndsPendingGroupDownloadWarning) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
+  ASSERT_TRUE(embedded_test_server()->Start());
+  SharedProfileResult opened;
+  barc_private_session_open_window(SharedProfileCompleted, &opened);
+  ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
+  const int32_t first_id = opened.Get<1>();
+  auto* first = SharedWindow(first_id);
+  ASSERT_TRUE(first);
+  ASSERT_NE(0, barc_tab_create(first_id, "about:blank", 1));
+  MountSelectedHostPage(first);
+  ASSERT_EQ(1, barc_window_show(first_id));
+  for (int i = 0; i < 2; ++i) {
+    BrowserWindowCreateParams params(*first->GetProfile(), true);
+    params.native_window_owner = first->GetSessionID();
+    auto* peer = CreateBrowserWindow(std::move(params));
+    ASSERT_TRUE(peer);
+    ASSERT_NE(0, barc_tab_create(peer->GetSessionID().id(), "about:blank", 1));
+  }
+  auto* host = bark::BarkWindowHost::ForBrowser(first);
+  ASSERT_TRUE(host);
+  ASSERT_EQ(3u, host->clients().size());
+  Profile* profile = first->GetProfile();
+  ASSERT_TRUE(profile->IsOffTheRecord());
+  auto* manager = profile->GetDownloadManager();
+  // Initialize the OTR default before overriding it for this warning fixture.
+  auto* download_prefs = DownloadPrefs::FromDownloadManager(manager);
+  profile->GetPrefs()->SetBoolean(prefs::kPromptForDownload, false);
+  ASSERT_FALSE(download_prefs->PromptForDownload());
+  base::ScopedClosureRunner cleanup(base::BindLambdaForTesting(
+      [profile_alive = profile->GetWeakPtr()] {
+        if (!profile_alive) {
+          return;
+        }
+        content::DownloadManager::DownloadVector items;
+        profile_alive->GetDownloadManager()->GetAllDownloads(&items);
+        for (const auto& item : items) {
+          item->Cancel(/*user_cancel=*/true);
+        }
+      }));
+  content::DownloadTestObserverInProgress progress(manager, 1);
+  ASSERT_NE(0,
+            barc_tab_create(
+                first_id,
+                embedded_test_server()
+                    ->GetURL(content::SlowDownloadHttpResponse::kKnownSizeUrl)
+                    .spec()
+                    .c_str(),
+                0));
+  progress.WaitForFinished();
+  auto* widget = host->widget();
+  auto shown_warning = [&] {
+    for (const auto& child :
+         views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
+      if (child->IsVisible() &&
+          views::AsViewClass<DownloadInProgressDialogView>(
+              child->GetClientContentsView())) {
+        return child->GetWeakPtr();
+      }
+    }
+    return base::WeakPtr<views::Widget>();
+  };
+  widget->Close();
+  base::WeakPtr<views::Widget> warning;
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!(warning = shown_warning()); }));
+  ASSERT_TRUE(host->HasPhysicalClosePending());
+  auto warned = host->selected()->browser()->GetWeakPtr();
+  ASSERT_EQ(1, barc_window_close(warned->GetSessionID().id()));
+  EXPECT_FALSE(host->HasPhysicalClosePending());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !warned; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shown_warning(); }));
+  ASSERT_EQ(2u, host->clients().size());
+  widget->Close();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!(warning = shown_warning()); }));
+  EXPECT_TRUE(host->HasPhysicalClosePending());
+  warning->widget_delegate()->AsDialogDelegate()->CancelDialog();
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return !host->HasPhysicalClosePending(); }));
+  EXPECT_EQ(2u, host->clients().size());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
@@ -3774,13 +3948,13 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_NE(work_process->GetProcess().Pid(),
             personal_process->GetProcess().Pid());
   const auto personal_pid = personal_process->GetProcess().Pid();
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  ASSERT_TRUE(work_view);
-  ASSERT_TRUE(personal_view);
-  auto* host = work_view->GetWidget();
-  ASSERT_EQ(host, personal_view->GetWidget());
-  const auto native_window = host->GetNativeWindow();
+  auto* work_window = bark::BarkBrowserWindow::FromBrowser(work);
+  auto* personal_window = bark::BarkBrowserWindow::FromBrowser(personal);
+  ASSERT_TRUE(work_window);
+  ASSERT_TRUE(personal_window);
+  auto* host = work_window->host();
+  ASSERT_EQ(host, personal_window->host());
+  const auto native_window = host->widget()->GetNativeWindow();
   ASSERT_NE(work->GetProfile(), personal->GetProfile());
   ASSERT_TRUE(personal->IsSelectedForNativeWindow());
   ASSERT_FALSE(work->IsSelectedForNativeWindow());
@@ -3810,10 +3984,10 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(personal_process,
             personal_contents->GetPrimaryMainFrame()->GetProcess());
   EXPECT_EQ(personal_pid, personal_process->GetProcess().Pid());
-  EXPECT_EQ(work_view, BrowserView::GetBrowserViewForBrowser(work));
-  EXPECT_EQ(personal_view, BrowserView::GetBrowserViewForBrowser(personal));
-  EXPECT_EQ(host, work_view->GetWidget());
-  EXPECT_EQ(host, personal_view->GetWidget());
+  EXPECT_EQ(work_window, bark::BarkBrowserWindow::FromBrowser(work));
+  EXPECT_EQ(personal_window, bark::BarkBrowserWindow::FromBrowser(personal));
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(work));
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(personal));
   EXPECT_EQ(native_window, personal->GetWindow()->GetNativeWindow());
   EXPECT_EQ(personal, GlobalBrowserCollection::GetInstance()
                           ->FindBrowserWithWindow(native_window));
@@ -3833,8 +4007,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(personal_pid, personal_process->GetProcess().Pid());
   EXPECT_EQ(personal->GetProfile(), personal_contents->GetBrowserContext());
   EXPECT_EQ(work->GetProfile(), work_contents->GetBrowserContext());
-  EXPECT_EQ(host, BrowserView::GetBrowserViewForBrowser(work)->GetWidget());
-  EXPECT_EQ(host, BrowserView::GetBrowserViewForBrowser(personal)->GetWidget());
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(work));
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(personal));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
@@ -4498,7 +4672,9 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_FALSE(personal->IsSelectedForNativeWindow());
   EXPECT_FALSE(personal->GetWindow()->IsVisible());
   NSView* shell = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(second.Get<1>(), (__bridge void*)shell));
+  EXPECT_EQ(0, barc_window_attach_native_shell(second.Get<1>(), (__bridge void*)shell));
+  NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
+  ASSERT_EQ(1, barc_window_set_root_view(second.Get<1>(), (__bridge void*)root));
   ASSERT_EQ(1, barc_window_select(second.Get<1>()));
   EXPECT_TRUE(personal->IsSelectedForNativeWindow());
   EXPECT_FALSE(work->IsSelectedForNativeWindow());
@@ -4512,13 +4688,11 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   BarcReentrantNativeView* switching = [[BarcReentrantNativeView alloc] init];
   const int32_t work_id = first.Get<1>();
   switching.onMove = ^(NSView*) { EXPECT_EQ(1, barc_window_select(work_id)); };
-  EXPECT_EQ(0, barc_window_attach_native_shell(second.Get<1>(),
-                                               (__bridge void*)switching));
-  EXPECT_TRUE(work->IsSelectedForNativeWindow());
-  EXPECT_FALSE(personal->IsSelectedForNativeWindow());
-  // Inactive detach remains supported and must not steal the newer selection.
-  EXPECT_EQ(1, barc_window_attach_native_shell(second.Get<1>(), nullptr));
-  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  EXPECT_EQ(0, barc_window_set_root_view(second.Get<1>(), (__bridge void*)switching));
+  EXPECT_EQ(nil, switching.window);
+  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
+  EXPECT_FALSE(work->IsSelectedForNativeWindow());
+  EXPECT_EQ(root, bark::BarkWindowHost::ForBrowser(personal)->root_view().GetNativeNSView());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
@@ -4529,14 +4703,24 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int32_t work_id = Open(kSharedWork);
   auto* work = SharedWindow(work_id);
   ASSERT_NE(nullptr, work);
-  Profile* otr_profile = work->GetProfile()->GetPrimaryOTRProfile(true);
+  {
+    BrowserWindowCreateParams refused(
+        work->GetProfile()->GetPrimaryOTRProfile(true), true);
+    refused.native_window_owner = work->GetSessionID();
+    EXPECT_EQ(nullptr, CreateBrowserWindow(std::move(refused)));
+  }
+  SharedProfileResult opened;
+  barc_private_session_open_window(SharedProfileCompleted, &opened);
+  ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
+  const int32_t owner_id = opened.Get<1>();
+  auto* owner = SharedWindow(owner_id);
+  ASSERT_NE(nullptr, owner);
+  Profile* otr_profile = owner->GetProfile();
+  ASSERT_TRUE(otr_profile->IsOffTheRecord());
   auto profile_alive = otr_profile->GetWeakPtr();
-  BrowserWindowCreateParams params(otr_profile, true);
-  params.native_window_owner = work->GetSessionID();
-  auto* otr = CreateBrowserWindow(std::move(params));
-  ASSERT_NE(nullptr, otr);
-  const int32_t otr_id = otr->GetSessionID().id();
-  ASSERT_NE(0, barc_tab_create(otr_id, "about:blank", 1));
+  ASSERT_NE(0, barc_tab_create(owner_id, "about:blank", 1));
+  MountSelectedHostPage(owner);
+  ASSERT_EQ(1, barc_window_show(owner_id));
   auto* manager = otr_profile->GetDownloadManager();
   auto* prefs_for_download = DownloadPrefs::FromDownloadManager(manager);
   otr_profile->GetPrefs()->SetBoolean(prefs::kPromptForDownload, false);
@@ -4548,30 +4732,35 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     for (const auto& item : items) item->Cancel(true);
   }));
   content::DownloadTestObserverInProgress progress(manager, 1);
-  ASSERT_NE(0, barc_tab_create(otr_id,
+  ASSERT_NE(0, barc_tab_create(owner_id,
       embedded_test_server()->GetURL(content::SlowDownloadHttpResponse::kKnownSizeUrl)
           .spec().c_str(), 0));
   progress.WaitForFinished();
   std::vector<std::unique_ptr<NavigationEvents>> observations;
   std::vector<int32_t> observed_windows;
   std::vector<int32_t> observed_tabs;
-  for (auto* owner : {work, otr}) {
-    for (int index = 0; index < owner->GetTabStripModel()->count(); ++index) {
+  std::vector<size_t> prior_cancellations;
+  auto observe = [&](BrowserWindowInterface* client) {
+    for (int index = 0; index < client->GetTabStripModel()->count(); ++index) {
       auto events = std::make_unique<NavigationEvents>();
-      ASSERT_NE(0u, barc_tab_observe(owner->GetSessionID().id(),
-          owner->GetTabStripModel()->GetTabAtIndex(index)->GetHandle().raw_value(),
-          NavigationEvents::Receive, events.get()));
-      observed_tabs.push_back(owner->GetTabStripModel()->GetTabAtIndex(index)
-                                  ->GetHandle().raw_value());
-      observed_windows.push_back(owner->GetSessionID().id());
+      const int32_t tab =
+          client->GetTabStripModel()->GetTabAtIndex(index)->GetHandle().raw_value();
+      ASSERT_NE(0u, barc_tab_observe(client->GetSessionID().id(), tab,
+                                     NavigationEvents::Receive, events.get()));
+      observed_tabs.push_back(tab);
+      observed_windows.push_back(client->GetSessionID().id());
+      prior_cancellations.push_back(0);
       observations.push_back(std::move(events));
     }
-  }
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  };
+  ASSERT_NO_FATAL_FAILURE(observe(owner));
+  auto* host = bark::BarkWindowHost::ForBrowser(owner);
+  ASSERT_TRUE(host);
   auto host_alive = host->GetWeakPtr();
-  auto children_before = views::Widget::GetAllOwnedWidgets(host->GetNativeView());
+  auto* widget = host->widget();
+  auto children_before = views::Widget::GetAllOwnedWidgets(widget->GetNativeView());
   auto find_warning = [&]() -> base::WeakPtr<views::Widget> {
-    for (const auto& child : views::Widget::GetAllOwnedWidgets(host->GetNativeView())) {
+    for (const auto& child : views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
       if (!children_before.contains(child) && child->IsVisible() &&
           views::AsViewClass<DownloadInProgressDialogView>(child->GetClientContentsView()))
         return child->GetWeakPtr();
@@ -4584,30 +4773,21 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     std::ostringstream state;
     state << "phase=" << phase << " host alive=" << !!host_alive;
     if (host_alive) {
-      auto* browser_host = static_cast<BrowserWidget*>(host_alive.get());
-      state << " pending=" << browser_host->HasPhysicalClosePending()
-            << " committed=" << browser_host->IsPhysicalCloseCommitted();
-      if (host_alive->GetNativeView()) {
-        for (const auto& child : views::Widget::GetAllOwnedWidgets(
-                 host_alive->GetNativeView())) {
-          state << " widget visible=" << child->IsVisible()
-                << " closed=" << child->IsClosed();
-          if (child->GetClientContentsView())
-            state << " type=" << child->GetClientContentsView()->GetClassMetaData()->type_name();
-        }
-      }
+      state << " pending=" << host_alive->HasPhysicalClosePending()
+            << " committed=" << host_alive->IsPhysicalCloseCommitted()
+            << " clients=" << host_alive->clients().size();
     }
     for (size_t index = 0; index < observations.size(); ++index) {
       state << " window=" << observed_windows[index] << " tab=" << observed_tabs[index]
             << " CLOSED=" << observations[index]->Count(BARC_TAB_CLOSED)
             << " CANCEL=" << observations[index]->Count(BARC_TAB_CLOSE_CANCELLED);
       auto* tab = tabs::TabHandle(observed_tabs[index]).Get();
-      auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
-      if (owner) {
-        auto* controller = UnloadController::From(owner);
-        state << " owner=" << owner->GetSessionID().id()
-              << " tabs=" << owner->GetTabStripModel()->count()
-              << " delete=" << owner->IsDeleteScheduled();
+      auto* tab_owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
+      if (tab_owner) {
+        auto* controller = UnloadController::From(tab_owner);
+        state << " owner=" << tab_owner->GetSessionID().id()
+              << " tabs=" << tab_owner->GetTabStripModel()->count()
+              << " delete=" << tab_owner->IsDeleteScheduled();
         if (controller)
           state << " attempt=" << controller->is_attempting_to_close_browser()
                 << " warning=" << controller->IsWaitingForDownloadCloseConfirmation()
@@ -4616,17 +4796,6 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     }
     return state.str();
   };
-  // Logical close uses HandleBeforeClose, whose initial DeniedByUser status
-  // still means a pending warning. It must not complete a cancellation yet.
-  ASSERT_EQ(1, barc_window_close(otr_id));
-  ASSERT_TRUE(base::test::RunUntil([&] { warning = find_warning(); return !!warning; }))
-      << describe();
-  for (const auto& events : observations)
-    EXPECT_EQ(0u, events->Count(BARC_TAB_CLOSE_CANCELLED));
-  warning->widget_delegate()->AsDialogDelegate()->CancelDialog();
-  std::vector<size_t> prior_cancellations;
-  for (int32_t owner : observed_windows)
-    prior_cancellations.push_back(owner == otr_id ? 1u : 0u);
   auto cancellation_counts_match = [&](size_t group_cancellations) {
     for (size_t index = 0; index < observations.size(); ++index) {
       if (observations[index]->Count(BARC_TAB_CLOSE_CANCELLED) !=
@@ -4634,12 +4803,31 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     }
     return true;
   };
+  // Logical close uses HandleBeforeClose, whose initial DeniedByUser status
+  // still means a pending warning. It must not complete a cancellation yet.
+  ASSERT_EQ(1, barc_window_close(owner_id));
+  ASSERT_TRUE(base::test::RunUntil([&] { warning = find_warning(); return !!warning; }))
+      << describe();
+  for (const auto& events : observations)
+    EXPECT_EQ(0u, events->Count(BARC_TAB_CLOSE_CANCELLED));
+  warning->widget_delegate()->AsDialogDelegate()->CancelDialog();
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return !warning && cancellation_counts_match(0);
+    return !warning && cancellation_counts_match(1);
   })) << describe();
+  for (auto& prior : prior_cancellations) prior = 1;
+
+  // A second client of the same private session joins the window.
+  BrowserWindowCreateParams params(*otr_profile, true);
+  params.native_window_owner = owner->GetSessionID();
+  auto* otr = CreateBrowserWindow(std::move(params));
+  ASSERT_NE(nullptr, otr);
+  ASSERT_EQ(host, bark::BarkWindowHost::ForBrowser(otr));
+  ASSERT_NE(0, barc_tab_create(otr->GetSessionID().id(), "about:blank", 1));
+  ASSERT_NO_FATAL_FAILURE(observe(otr));
+
   phase = "group-refusal";
-  children_before = views::Widget::GetAllOwnedWidgets(host->GetNativeView());
-  host->Close();
+  children_before = views::Widget::GetAllOwnedWidgets(widget->GetNativeView());
+  widget->Close();
   ASSERT_TRUE(base::test::RunUntil([&] { warning = find_warning(); return !!warning; }))
       << describe();
   EXPECT_TRUE(cancellation_counts_match(0)) << describe();
@@ -4655,8 +4843,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(download::DownloadItem::IN_PROGRESS, downloads.front()->GetState());
   downloads.clear();
   phase = "group-acceptance";
-  children_before = views::Widget::GetAllOwnedWidgets(host->GetNativeView());
-  host->Close();
+  children_before = views::Widget::GetAllOwnedWidgets(widget->GetNativeView());
+  widget->Close();
   ASSERT_TRUE(base::test::RunUntil([&] { warning = find_warning(); return !!warning; }))
       << describe();
   EXPECT_TRUE(cancellation_counts_match(1)) << describe();
@@ -4703,28 +4891,40 @@ struct DiscoveryRows {
                                       tabs.data(), tabs.size(), &snapshot));
   }
 };
-void ExpectNoStockChrome(BrowserView* view) {
-  view->browser_widget()->LayoutRootViewIfNecessary();
-  EXPECT_FALSE(view->toolbar()->IsDrawn());
-  EXPECT_FALSE(view->tab_strip_view()->IsDrawn());
-  if (auto* bookmarks = view->bookmark_bar()) {
-    EXPECT_FALSE(bookmarks->IsDrawn());
+void CollectViewClassNames(views::View* view, std::set<std::string>* names) {
+  names->insert(std::string(view->GetClassName()));
+  for (views::View* child : view->children()) {
+    CollectViewClassNames(child, names);
   }
 }
-void ExpectPageBelowOnlyNativeTop(BrowserView* view, int top) {
-  ExpectNoStockChrome(view);
-  auto* multi = view->multi_contents_view();
-  const gfx::Rect contents = multi->ConvertRectToWidget(multi->GetLocalBounds());
-  EXPECT_EQ(top, contents.y());
-  EXPECT_EQ(view->browser_widget()->GetClientAreaBoundsInScreen().height(),
-            contents.bottom());
+void CollectAccessibilityNodes(gfx::NativeViewAccessible element,
+                               std::set<ui::AXPlatformNode*>* nodes) {
+  auto* node = ui::AXPlatformNode::FromNativeViewAccessible(element);
+  if (!node || !nodes->insert(node).second) {
+    return;
+  }
+  auto* delegate = node->GetDelegate();
+  for (size_t i = 0; i < delegate->GetChildCount(); ++i) {
+    CollectAccessibilityNodes(delegate->ChildAtIndex(i), nodes);
+  }
 }
-void ExpectSubtreeInvisibleToAccessibility(views::View* view) {
-  ui::AXNodeData data;
-  view->GetViewAccessibility().GetAccessibleNodeData(&data);
-  EXPECT_TRUE(data.IsInvisible()) << view->GetClassName();
-  for (views::View* child : view->children()) {
-    ExpectSubtreeInvisibleToAccessibility(child);
+void ExpectNoStockChrome(views::Widget* widget) {
+  widget->LayoutRootViewIfNecessary();
+  std::set<std::string> names;
+  CollectViewClassNames(widget->GetRootView(), &names);
+  for (const char* stock :
+       {"BrowserView", "ToolbarView", "TabStrip", "TabStripRegionView",
+        "BookmarkBarView", "MultiContentsView", "ContentsWebView",
+        "WebUIToolbarWebView"}) {
+    EXPECT_FALSE(names.contains(stock)) << stock;
+  }
+  std::set<ui::AXPlatformNode*> nodes;
+  CollectAccessibilityNodes(widget->GetRootView()->GetNativeViewAccessible(),
+                            &nodes);
+  for (auto* node : nodes) {
+    const auto role = node->GetDelegate()->GetData().role;
+    EXPECT_NE(ax::mojom::Role::kToolbar, role);
+    EXPECT_NE(ax::mojom::Role::kTabList, role);
   }
 }
 void ExpectViewportHeight(content::WebContents* page, int height) {
@@ -4732,6 +4932,77 @@ void ExpectViewportHeight(content::WebContents* page, int height) {
     return content::EvalJs(page, "innerHeight").ExtractInt() == height;
   })) << "innerHeight=" << content::EvalJs(page, "innerHeight").ExtractInt()
       << " expected=" << height;
+}
+}  // namespace
+
+namespace {
+// The page views the window told the app to take out, as the app learns it.
+class RetiredPageViews : public bark::BarkWindowHost::Observer {
+ public:
+  explicit RetiredPageViews(bark::BarkWindowHost* host)
+      : host_(host->GetWeakPtr()) {
+    host->AddObserver(this);
+  }
+  ~RetiredPageViews() override {
+    if (host_) {
+      host_->RemoveObserver(this);
+    }
+  }
+  void OnPageViewRetiring(int32_t window,
+                          int32_t tab,
+                          gfx::NativeView view) override {
+    tabs.push_back(tab);
+  }
+  std::vector<int32_t> tabs;
+
+ private:
+  base::WeakPtr<bark::BarkWindowHost> host_;
+};
+
+// Runs `action` once, when `contents` turns visible.
+class RunWhenVisible : public content::WebContentsObserver {
+ public:
+  RunWhenVisible(content::WebContents* contents, base::OnceClosure action)
+      : content::WebContentsObserver(contents), action_(std::move(action)) {}
+  void OnVisibilityChanged(content::Visibility visibility) override {
+    if (visibility == content::Visibility::VISIBLE && action_) {
+      std::move(action_).Run();
+    }
+  }
+  bool ran() const { return !action_; }
+
+ private:
+  base::OnceClosure action_;
+};
+
+// The split calls of the BrowserView era refuse every Bark window and leave
+// the strip as it was.
+void ExpectSplitRequestsRefused(int32_t window,
+                                std::vector<int32_t> handles,
+                                int32_t active) {
+  BarcSplitLayout request{sizeof(BarcSplitLayout),
+                          static_cast<uint32_t>(handles.size()), 0, {}, {},
+                          active};
+  for (size_t i = 0; i < handles.size(); ++i) {
+    base::span(request.tabs)[i] = handles[i];
+    if (i + 1 < handles.size()) {
+      base::span(request.dividers)[i] = (i + 1.0) / handles.size();
+    }
+  }
+  const size_t count = barc_window_tab_count(window);
+  EXPECT_EQ(0, barc_window_set_split(window, &request));
+  BarcSplitLayout state{sizeof(BarcSplitLayout)};
+  state.count = 99;
+  EXPECT_EQ(0, barc_window_get_split(window, 0, &state));
+  EXPECT_EQ(0, barc_window_get_split(window, active, &state));
+  EXPECT_EQ(99u, state.count);
+  EXPECT_EQ(0, barc_window_clear_split(window, 0, &request));
+  EXPECT_EQ(count, barc_window_tab_count(window));
+  for (int32_t tab : handles) {
+    if (auto* interface = tabs::TabHandle(tab).Get()) {
+      EXPECT_FALSE(interface->GetSplit());
+    }
+  }
 }
 }  // namespace
 
@@ -4772,11 +5043,12 @@ class BarcDiscoveryBrowserTest : public BarcSharedNativeWindowBrowserTest {
     ASSERT_EQ(1, barc_window_show(id));
   }
 
-  NSView* Attach(int32_t id) {
-    NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-    EXPECT_EQ(1, barc_window_attach_native_shell(id, (__bridge void*)header));
-    return header;
+  NSView* Admit(int32_t id) {
+    NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
+    EXPECT_EQ(1, barc_window_set_root_view(id, (__bridge void*)root));
+    return root;
   }
+
 };
 
 // Empty-peer admission requires the same startup resolver registration as the
@@ -4813,7 +5085,7 @@ IN_PROC_BROWSER_TEST_F(BarcPromotionDiscoveryBrowserTest,
   EXPECT_EQ(personal->GetWindow()->GetNativeWindow(), peer->GetWindow()->GetNativeWindow());
   EXPECT_TRUE(personal->IsSelectedForNativeWindow());
   EXPECT_FALSE(peer->IsSelectedForNativeWindow());
-  EXPECT_TRUE(BrowserView::GetBrowserViewForBrowser(peer)->barc_app_factory_origin());
+  EXPECT_TRUE(bark::BarkBrowserWindow::FromBrowser(peer)->app_created());
   EXPECT_EQ(0, barc_window_new_peer_in_native_window(browser()->GetSessionID().id(), personal_id));
   EXPECT_EQ(0, barc_window_new_peer_in_native_window(work_id, -1));
   ASSERT_EQ(1, barc_window_close(peer_id));
@@ -4852,12 +5124,14 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   EXPECT_FALSE(second->GetWindow()->IsVisible());
   // Active-tab mutation must not consume a deferred first Show.
   chrome::AddAndReturnTabAt(first, GURL("about:blank"), -1, true);
-  NSView* first_header = Attach(first_id);
-  NSView* second_header = Attach(second_id);
-  ASSERT_EQ(1, barc_window_admit_discovered(first_id,
-                                           (__bridge void*)first_header));
-  ASSERT_EQ(1, barc_window_admit_discovered(second_id,
-                                           (__bridge void*)second_header));
+  // Bark windows are admitted by the app's root view; the native shell and the
+  // discovered-window admission are refused.
+  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
+  EXPECT_EQ(0, barc_window_attach_native_shell(first_id, (__bridge void*)header));
+  EXPECT_EQ(0, barc_window_admit_discovered(first_id, (__bridge void*)header));
+  EXPECT_FALSE(first->GetWindow()->IsVisible());
+  NSView* first_root = Admit(first_id);
+  Admit(second_id);
   EXPECT_TRUE(first->GetWindow()->IsVisible());
   EXPECT_TRUE(second->GetWindow()->IsVisible());
   BarcDiscoveryWindow row{sizeof(BarcDiscoveryWindow)};
@@ -4871,23 +5145,22 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   hidden->GetWindow()->Show();
   hidden->GetWindow()->Hide();
   const int32_t hidden_id = hidden->GetSessionID().id();
-  NSView* hidden_header = Attach(hidden_id);
-  ASSERT_EQ(1, barc_window_admit_discovered(hidden_id,
-                                           (__bridge void*)hidden_header));
+  Admit(hidden_id);
   EXPECT_FALSE(hidden->GetWindow()->IsVisible());
-  EXPECT_EQ(0, barc_window_admit_discovered(hidden_id,
-                                           (__bridge void*)first_header));
-  // Popups retain their ordinary Chrome presentation and no product header.
+  EXPECT_EQ(0, barc_window_set_root_view(hidden_id, (__bridge void*)first_root));
+  // Popups wait for the app's root like every Bark window, without a header.
   auto* popup = CreateBrowserWindow(BrowserWindowCreateParams(
       BrowserWindowInterface::TYPE_POPUP, browser()->GetProfile(), false));
   ASSERT_TRUE(popup);
+  const int32_t popup_id = popup->GetSessionID().id();
   chrome::AddAndReturnTabAt(popup, GURL("about:blank"), -1, true);
   popup->GetWindow()->ShowInactive();
+  EXPECT_FALSE(popup->GetWindow()->IsVisible());
+  EXPECT_EQ(1, barc_window_select(popup_id));
+  EXPECT_EQ(0, barc_window_attach_native_shell(popup_id, (__bridge void*)header));
+  EXPECT_EQ(0, barc_window_admit_discovered(popup_id, (__bridge void*)header));
+  Admit(popup_id);
   EXPECT_TRUE(popup->GetWindow()->IsVisible());
-  EXPECT_EQ(1, barc_window_select(popup->GetSessionID().id()));
-  EXPECT_EQ(nullptr, BrowserView::GetBrowserViewForBrowser(popup)->barc_native_shell());
-  EXPECT_EQ(0, barc_window_admit_discovered(popup->GetSessionID().id(),
-                                           (__bridge void*)first_header));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -4896,58 +5169,53 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
-  NSView* sidebar = Attach(work_id);
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* widget = view->browser_widget();
+  auto* widget = bark::BarkWindowHost::ForBrowser(work)->widget();
   auto* page = work->GetTabStripModel()->GetActiveWebContents();
+  NSView* page_view = (__bridge NSView*)barc_tab_native_view(
+      work_id, barc_window_tab_at(work_id, 0));
+  ASSERT_NE(nil, page_view);
+  page_view.frame = root.bounds;
+  page_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [root addSubview:page_view];
   widget->SetSize(gfx::Size(1400, 900));
-  const auto client_height = [&] {
-    return widget->GetClientAreaBoundsInScreen().height();
-  };
-  ExpectPageBelowOnlyNativeTop(view, 0);
-  ExpectViewportHeight(page, client_height());
+  const auto root_height = [&] { return static_cast<int>(NSHeight(root.bounds)); };
+  EXPECT_EQ(widget->GetClientAreaBoundsInScreen().height(), root_height());
+  ExpectNoStockChrome(widget);
+  ExpectViewportHeight(page, root_height());
 
-  NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(work_id, (__bridge void*)sidebar,
-      nullptr, (__bridge void*)page_bar, 40));
-  ExpectPageBelowOnlyNativeTop(view, 40);
-  ExpectViewportHeight(page, client_height() - 40);
-
+  // The app's page bar takes the top of the page area.
+  page_view.frame = NSMakeRect(0, 0, NSWidth(root.bounds), NSHeight(root.bounds) - 40);
+  ExpectViewportHeight(page, root_height() - 40);
   widget->SetSize(gfx::Size(1200, 700));
-  ExpectPageBelowOnlyNativeTop(view, 40);
-  ExpectViewportHeight(page, client_height() - 40);
-
+  ExpectViewportHeight(page, root_height() - 40);
   chrome::ExecuteCommand(work, IDC_SHOW_BOOKMARK_BAR);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return view->bookmark_bar() && !view->IsBookmarkBarAnimating() &&
-           view->bookmark_bar()->GetPreferredSize().height() > 0;
-  }));
-  ExpectPageBelowOnlyNativeTop(view, 40);
-  ExpectViewportHeight(page, client_height() - 40);
-
-  ASSERT_EQ(1, barc_window_set_native_header(work_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, nullptr, 0));
-  ExpectPageBelowOnlyNativeTop(view, 0);
-  ExpectViewportHeight(page, client_height());
-  EXPECT_EQ(HTCLIENT, view->NonClientHitTest(gfx::Point(view->width() / 2, 0)));
+  content::RunAllTasksUntilIdle();
+  ExpectNoStockChrome(widget);
+  ExpectViewportHeight(page, root_height() - 40);
+  NSView* sidebar = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
+  NSView* page_bar = [[NSView alloc] init];
+  EXPECT_EQ(0, barc_window_set_native_header(work_id, (__bridge void*)sidebar,
+      nullptr, (__bridge void*)page_bar, 40));
+  page_view.frame = root.bounds;
+  ExpectViewportHeight(page, root_height());
 
   const int32_t settings_id = Open(kSharedPersonal, 0, BARC_PROFILE_SETTINGS);
   auto* settings = SharedWindow(settings_id);
   ASSERT_TRUE(settings);
-  Attach(settings_id);
+  Admit(settings_id);
   ASSERT_EQ(1, barc_window_show(settings_id));
-  ExpectPageBelowOnlyNativeTop(BrowserView::GetBrowserViewForBrowser(settings), 0);
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(settings)->widget());
 
   auto* popup = CreateBrowserWindow(BrowserWindowCreateParams(
       BrowserWindowInterface::TYPE_POPUP, browser()->GetProfile(), false));
   ASSERT_TRUE(popup);
   chrome::AddAndReturnTabAt(popup, GURL("about:blank"), -1, true);
   popup->GetWindow()->ShowInactive();
-  auto* popup_view = BrowserView::GetBrowserViewForBrowser(popup);
-  popup_view->browser_widget()->LayoutRootViewIfNecessary();
-  EXPECT_TRUE(popup_view->toolbar()->IsDrawn());
+  Admit(popup->GetSessionID().id());
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(popup)->widget());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -4956,40 +5224,33 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
-  Attach(work_id);
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  view->browser_widget()->LayoutRootViewIfNecessary();
-  auto* focus = view->GetFocusManager();
-  const auto expect_focus_outside_stock_chrome = [&] {
-    auto* focused = focus->GetFocusedView();
-    EXPECT_FALSE(focused && view->toolbar()->Contains(focused));
-    EXPECT_FALSE(focused && view->tab_strip_view()->Contains(focused));
-  };
+  MountSelectedHostPage(work);
+  auto* widget = bark::BarkWindowHost::ForBrowser(work)->widget();
+  ExpectNoStockChrome(widget);
+  auto* page = work->GetTabStripModel()->GetActiveWebContents();
+  page->Focus();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetRenderWidgetHostView()->HasFocus(); }));
+  auto* focus = widget->GetFocusManager();
   for (int i = 0; i < 40; ++i) {
     focus->AdvanceFocus(/*reverse=*/false);
-    expect_focus_outside_stock_chrome();
   }
   for (int i = 0; i < 12; ++i) {
     chrome::ExecuteCommand(work, IDC_FOCUS_NEXT_PANE);
-    expect_focus_outside_stock_chrome();
   }
   for (int command : {IDC_FOCUS_TOOLBAR, IDC_FOCUS_LOCATION, IDC_FOCUS_SEARCH,
                       IDC_FOCUS_MENU_BAR}) {
     chrome::ExecuteCommand(work, command);
-    expect_focus_outside_stock_chrome();
   }
-
-  auto* page = work->GetTabStripModel()->GetActiveWebContents();
+  bark::BarkBrowserWindow::FromBrowser(work)->SetFocusToLocationBar(
+      /*is_user_initiated=*/false);
+  ExpectNoStockChrome(widget);
   page->Focus();
-  auto* page_focus = focus->GetFocusedView();
-  ASSERT_TRUE(page_focus);
-  view->SetFocusToLocationBar(/*is_user_initiated=*/false);
-  EXPECT_EQ(page_focus, focus->GetFocusedView());
-
-  ExpectSubtreeInvisibleToAccessibility(view->toolbar());
-  ExpectSubtreeInvisibleToAccessibility(view->tab_strip_view());
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return page->GetRenderWidgetHostView()->HasFocus(); }));
 }
 
 class BarcWebUIToolbarBrowserTest : public BarcDiscoveryBrowserTest {
@@ -5003,34 +5264,15 @@ class BarcWebUIToolbarBrowserTest : public BarcDiscoveryBrowserTest {
   base::test::ScopedFeatureList features_;
 };
 
-void CollectAccessibilityNodes(gfx::NativeViewAccessible element,
-                               std::set<ui::AXPlatformNode*>* nodes) {
-  auto* node = ui::AXPlatformNode::FromNativeViewAccessible(element);
-  if (!node || !nodes->insert(node).second) {
-    return;
-  }
-  auto* delegate = node->GetDelegate();
-  for (size_t i = 0; i < delegate->GetChildCount(); ++i) {
-    CollectAccessibilityNodes(delegate->ChildAtIndex(i), nodes);
-  }
-}
-
 IN_PROC_BROWSER_TEST_F(BarcWebUIToolbarBrowserTest,
                        HiddenWebUIToolbarLeavesTheAccessibilityTree) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
-  Attach(work_id);
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  view->browser_widget()->LayoutRootViewIfNecessary();
-  auto* webui_toolbar = view->toolbar()->GetWebUIToolbarViewForTesting();
-  ASSERT_TRUE(webui_toolbar);
-  std::set<ui::AXPlatformNode*> reachable;
-  CollectAccessibilityNodes(
-      view->GetWidget()->GetRootView()->GetNativeViewAccessible(), &reachable);
-  EXPECT_FALSE(reachable.contains(ui::AXPlatformNode::FromNativeViewAccessible(
-      webui_toolbar->GetNativeViewAccessible())));
+  MountSelectedHostPage(work);
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(work)->widget());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -5039,21 +5281,25 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
-  NSView* sidebar = Attach(work_id);
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
-  NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(work_id, (__bridge void*)sidebar,
-      nullptr, (__bridge void*)page_bar, 40));
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* widget = view->browser_widget();
+  NSView* page_view = (__bridge NSView*)barc_tab_native_view(
+      work_id, barc_window_tab_at(work_id, 0));
+  ASSERT_NE(nil, page_view);
+  page_view.frame = NSMakeRect(0, 0, NSWidth(root.bounds), NSHeight(root.bounds) - 40);
+  page_view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [root addSubview:page_view];
+  auto* widget = bark::BarkWindowHost::ForBrowser(work)->widget();
   auto* page = work->GetTabStripModel()->GetActiveWebContents();
   for (bool fullscreen : {true, false}) {
     SCOPED_TRACE(fullscreen ? "entered" : "exited");
     ui_test_utils::ToggleFullscreenModeAndWait(work);
-    EXPECT_EQ(fullscreen, view->IsFullscreen());
-    ExpectPageBelowOnlyNativeTop(view, 40);
-    ExpectViewportHeight(page, widget->GetClientAreaBoundsInScreen().height() - 40);
+    EXPECT_EQ(fullscreen, work->GetWindow()->IsFullscreen());
+    ExpectNoStockChrome(widget);
+    EXPECT_EQ(widget->GetClientAreaBoundsInScreen().height(),
+              static_cast<int>(NSHeight(root.bounds)));
+    ExpectViewportHeight(page, NSHeight(root.bounds) - 40);
   }
 }
 
@@ -5427,38 +5673,6 @@ IN_PROC_BROWSER_TEST_F(BarcEarlyPostedReturnBrowserTest,
 - (void)openStartupUrls;
 @end
 
-namespace {
-
-void MountSelectedHostPage(BrowserWindowInterface* browser) {
-  CHECK(browser);
-  auto* host = bark::BarkWindowHost::ForBrowser(browser);
-  CHECK(host);
-  NSView* root = host->root_view().GetNativeNSView();
-  const bool needs_root = !root;
-  if (needs_root) {
-    root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)];
-  }
-  const int32_t id = browser->GetSessionID().id();
-  auto* tabs = browser->GetTabStripModel();
-  if (auto* active = tabs->GetActiveTab()) {
-    NSView* page = (__bridge NSView*)barc_tab_native_view(
-        id, active->GetHandle().raw_value());
-    CHECK(page);
-    if (page.superview != root) {
-      for (NSView* mounted in root.subviews) {
-        [mounted removeFromSuperview];
-      }
-      page.frame = root.bounds;
-      page.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-      [root addSubview:page];
-    }
-  }
-  if (needs_root) {
-    CHECK(barc_window_set_root_view(id, (__bridge void*)root));
-  }
-}
-
-}  // namespace
 
 class BarcApplicationLaunchBrowserTest
     : public BarcSharedNativeWindowBrowserTest {
@@ -5593,6 +5807,17 @@ class BarcApplicationLaunchBrowserTest
   void Admit(int32_t window) {
     MountSelectedHostPage(SharedWindow(window));
     ASSERT_EQ(1, barc_window_show(window));
+  }
+  // The pending page's own about:blank can still be committing when the
+  // delivered URL starts. Until the URL commits behind it, the tab shows the
+  // committed blank.
+  void WaitForTargetLoads() {
+    auto* browser = SharedWindow(target);
+    ASSERT_TRUE(browser);
+    for (int i = 0; i < browser->GetTabStripModel()->count(); ++i) {
+      ASSERT_TRUE(content::WaitForLoadStop(
+          browser->GetTabStripModel()->GetWebContentsAt(i)));
+    }
   }
   int CountURL(const GURL& url) {
     auto* browser = SharedWindow(target);
@@ -5757,6 +5982,7 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   EXPECT_EQ(3u, barc_window_tab_count(target));
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(cli));
   EXPECT_EQ(1, CountURL(early));
   EXPECT_EQ(3u, barc_window_tab_count(target));
@@ -5785,10 +6011,12 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   [AppController.sharedController
       application:NSApp
          openURLs:@[ [NSURL URLWithString:@"data:text/html,exact-owner"] ]];
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return barc_window_tab_count(target) == work_tabs + 1; }));
+  const GURL url("data:text/html,exact-owner");
+  ASSERT_TRUE(base::test::RunUntil([&] { return CountURL(url) == 1; }));
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
+  EXPECT_EQ(work_tabs + 1, barc_window_tab_count(target));
   EXPECT_EQ(peer_tabs, barc_window_tab_count(peer));
-  EXPECT_EQ(1, CountURL(GURL("data:text/html,exact-owner")));
+  EXPECT_EQ(1, CountURL(url));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
@@ -5965,6 +6193,7 @@ IN_PROC_BROWSER_TEST_F(
       [&] { return CountURL(GURL("data:text/plain,second-pending")) == 1; }));
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,first-pending")));
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,second-pending")));
   EXPECT_EQ(browsers_before + 1,
@@ -6054,6 +6283,7 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   EXPECT_EQ(before + 1, GlobalBrowserCollection::GetInstance()->GetSize());
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,uuid-then-opening")));
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,during-opening")));
 }
@@ -6075,16 +6305,6 @@ IN_PROC_BROWSER_TEST_F(BarcFourPaneBrowserTest,
                        FourPaneSplitPreservesLiveDocumentsAndPaneRouting) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t window = browser()->GetSessionID().id();
-  auto* view = BrowserView::GetBrowserViewForBrowser(browser());
-  auto* multi = view->multi_contents_view();
-  const auto initial_containers = view->GetContentsContainerViews();
-  ASSERT_EQ(4u, initial_containers.size());
-  EXPECT_EQ(1u, multi->GetPaneCount());
-  for (size_t i = 1; i < initial_containers.size(); ++i) {
-    EXPECT_FALSE(initial_containers[i]->GetVisible());
-    EXPECT_FALSE(initial_containers[i]->contents_view()->web_contents());
-    EXPECT_FALSE(initial_containers[i]->devtools_web_view()->web_contents());
-  }
   std::array<int32_t, 4> handles{};
   std::array<content::WebContents*, 4> pages{};
   std::array<int, 4> histories{};
@@ -6114,74 +6334,51 @@ IN_PROC_BROWSER_TEST_F(BarcFourPaneBrowserTest,
     histories[i] = pages[i]->GetController().GetEntryCount();
     ASSERT_GE(histories[i], 3);
   }
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 0, {handles[2], handles[0], handles[3], handles[1]},
-                           {0.2, 0.45, 0.75}, handles[3]};
   ASSERT_EQ(1, barc_tab_select(window, handles[3]));
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  view->DeprecatedLayoutImmediately();
-  ExpectPageBelowOnlyNativeTop(view, 0);
-  std::array<ContentsContainerView*, 4> containers{};
+  ASSERT_EQ(1, barc_window_show(window));
+  ExpectSplitRequestsRefused(window, {handles[2], handles[0], handles[3], handles[1]},
+                             handles[3]);
+  auto panes = PlacePanes(browser(), {{window, handles[2]}, {window, handles[0]},
+                                      {window, handles[3]}, {window, handles[1]}});
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(browser())->widget());
   for (size_t i = 0; i < pages.size(); ++i) {
-    containers[i] = multi->GetContentsContainerViewFor(pages[i]);
-    ASSERT_TRUE(containers[i]);
-    EXPECT_TRUE(containers[i]->GetVisible());
-    EXPECT_FALSE(containers[i]->bounds().IsEmpty());
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return pages[i]->GetVisibility() == content::Visibility::VISIBLE; }));
     EXPECT_EQ(histories[i], pages[i]->GetController().GetEntryCount());
     EXPECT_EQ(400, content::EvalJs(pages[i], "window.scrollY"));
     EXPECT_EQ(static_cast<int>(i), content::EvalJs(pages[i], "window.marker.pane"));
     EXPECT_EQ("retained-" + std::to_string(i),
               content::EvalJs(pages[i], "document.querySelector('#draft').value"));
   }
-  for (size_t i = 1; i < request.count; ++i) {
-    const auto* previous = multi->GetContentsContainerViewFor(
-        tabs::TabHandle(base::span(request.tabs)[i - 1]).Get()->GetContents());
-    const auto* next = multi->GetContentsContainerViewFor(
-        tabs::TabHandle(base::span(request.tabs)[i]).Get()->GetContents());
-    EXPECT_LE(previous->bounds().right(), next->bounds().x());
+  for (size_t i = 1; i < panes.size(); ++i) {
+    EXPECT_LE(NSMaxX(panes[i - 1].frame), NSMinX(panes[i].frame));
   }
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &actual));
-  EXPECT_EQ(4u, actual.count);
-  EXPECT_EQ(request.orientation, actual.orientation);
-  EXPECT_TRUE(std::ranges::equal(base::span(request.dividers),
-                                base::span(actual.dividers)));
-  EXPECT_EQ(handles[3], actual.active_tab);
   ASSERT_EQ(1, barc_tab_execute_command(window, handles[3], BARC_PAGE_ZOOM_IN));
   EXPECT_GT(zoom::ZoomController::FromWebContents(pages[3])->GetZoomLevel(), 0);
   EXPECT_EQ(0, zoom::ZoomController::FromWebContents(pages[0])->GetZoomLevel());
   EXPECT_EQ(0, barc_tab_execute_command(window, handles[0], BARC_PAGE_ZOOM_IN));
 
-  // Reorder exactly the same four pages and change orientation. Documents, form
-  // data and controller histories remain their own.
-  request = {sizeof(BarcSplitLayout), 4, 1, {handles[1], handles[3], handles[0], handles[2]},
-                   {0.15, 0.55, 0.8}, handles[0]};
+  // Reorder exactly the same four pages and stack them. Documents, form data
+  // and controller histories remain their own.
   ASSERT_EQ(1, barc_tab_select(window, handles[0]));
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  view->DeprecatedLayoutImmediately();
+  panes = PlacePanes(browser(), {{window, handles[1]}, {window, handles[3]},
+                                 {window, handles[0]}, {window, handles[2]}},
+                     /*stacked=*/true);
   for (size_t i = 0; i < pages.size(); ++i) {
     EXPECT_EQ(histories[i], pages[i]->GetController().GetEntryCount());
     EXPECT_EQ("retained-" + std::to_string(i),
               content::EvalJs(pages[i], "document.querySelector('#draft').value"));
   }
-  for (size_t i = 1; i < request.count; ++i) {
-    const auto* previous = multi->GetContentsContainerViewFor(
-        tabs::TabHandle(base::span(request.tabs)[i - 1]).Get()->GetContents());
-    const auto* next = multi->GetContentsContainerViewFor(
-        tabs::TabHandle(base::span(request.tabs)[i]).Get()->GetContents());
-    EXPECT_LE(previous->bounds().bottom(), next->bounds().y());
+  for (size_t i = 1; i < panes.size(); ++i) {
+    EXPECT_GE(NSMinY(panes[i - 1].frame), NSMaxY(panes[i].frame));
   }
-  views::AsViewClass<MultiContentsView>(
-      multi->GetContentsContainerViewFor(pages[0])->parent())
-      ->OnResizeDivider(1, 25, true);
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &actual));
-  EXPECT_DOUBLE_EQ(0.15, base::span(actual.dividers)[0]);
-  EXPECT_NE(0.55, base::span(actual.dividers)[1]);
-  EXPECT_DOUBLE_EQ(0.8, base::span(actual.dividers)[2]);
-  ASSERT_EQ(1, barc_window_clear_split(window, 0, &actual));
-  EXPECT_EQ(0, barc_window_get_split(window, 0, &actual));
+  MountSelectedHostPage(browser());
   EXPECT_EQ(4u, barc_window_tab_count(window));
   EXPECT_EQ(handles[0], browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
-  EXPECT_EQ(pages[0], multi->GetActiveContentsContainerView()->contents_view()->web_contents());
+  for (size_t i : {1u, 2u, 3u}) {
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return pages[i]->GetVisibility() == content::Visibility::HIDDEN; }));
+  }
   ASSERT_EQ(1, barc_tab_go_back(window, handles[0]));
   ASSERT_TRUE(base::test::RunUntil([&] {
     return pages[0]->GetLastCommittedURL().ref() == "one";
@@ -6196,10 +6393,15 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
     handles[i] = barc_tab_create(window, "about:blank", 0);
     ASSERT_NE(0, handles[i]);
   }
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 0, {handles[0], handles[1], handles[2], handles[3]},
-                           {0.25, 0.5, 0.75}, handles[1]};
   ASSERT_EQ(1, barc_tab_select(window, handles[1]));
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
+  ExpectSplitRequestsRefused(window, {handles[0], handles[1], handles[2], handles[3]},
+                             handles[1]);
+  auto* host = bark::BarkWindowHost::ForBrowser(browser());
+  ASSERT_TRUE(host);
+  RetiredPageViews retired(host);
+  NSView* root = bark::test::HostRoot(browser());
+  auto panes = PlacePanes(browser(), {{window, handles[0]}, {window, handles[1]},
+                                      {window, handles[2]}, {window, handles[3]}});
   auto* transferred = tabs::TabHandle(handles[3]).Get()->GetContents();
   ASSERT_TRUE(content::ExecJs(transferred, "window.marker = {live: 1};"));
   const int32_t peer_id = barc_window_new_peer(window);
@@ -6207,41 +6409,35 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   ASSERT_EQ(1, barc_tab_transfer(window, handles[3], peer_id));
   EXPECT_EQ(transferred, tabs::TabHandle(handles[3]).Get()->GetContents());
   EXPECT_EQ(1, content::EvalJs(transferred, "window.marker.live"));
-  BarcSplitLayout state{sizeof(BarcSplitLayout)};
-  // Leaving a pane ends the presentation; the app decides what to present next.
-  EXPECT_EQ(0, barc_window_get_split(window, 0, &state));
+  // The window tells the app which page view leaves; the app decides what next.
+  EXPECT_TRUE(std::ranges::contains(retired.tabs, handles[3]));
   EXPECT_EQ(handles[1], browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
   ASSERT_EQ(1, barc_window_select(window));
-  request = {sizeof(BarcSplitLayout), 3, 0, {handles[0], handles[1], handles[2]}, {1.0 / 3, 2.0 / 3}, handles[1]};
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &state));
-  EXPECT_EQ(3u, state.count);
   // Exercise the real Cmd-W command: it closes only the active pane.
   chrome::CloseTab(browser());
   ASSERT_TRUE(base::test::RunUntil([&] { return !tabs::TabHandle(handles[1]).Get(); }));
-  EXPECT_EQ(0, barc_window_get_split(window, 0, &state));
+  EXPECT_TRUE(std::ranges::contains(retired.tabs, handles[1]));
   EXPECT_TRUE(tabs::TabHandle(handles[0]).Get());
   EXPECT_TRUE(tabs::TabHandle(handles[2]).Get());
+  EXPECT_EQ(root, panes[0].superview);
+  EXPECT_EQ(root, panes[2].superview);
   ASSERT_EQ(1, barc_tab_close(window, handles[2]));
   ASSERT_TRUE(base::test::RunUntil([&] { return !tabs::TabHandle(handles[2]).Get(); }));
   EXPECT_EQ(1u, barc_window_tab_count(window));
   EXPECT_EQ(handles[0], browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
 
-  // Another native window, a stale handle or a duplicate is refused before mutation.
+  // Another native window, a stale handle or a duplicate changes nothing.
   const int32_t personal = Open(kSharedPersonal, 0, BARC_PROFILE_BLANK);
   const int32_t foreign = barc_window_tab_at(personal, 0);
-  request = {sizeof(BarcSplitLayout), 2, 0, {handles[0], foreign}, {0.5}, handles[0]};
-  EXPECT_EQ(0, barc_window_set_split(window, &request));
-  request.tabs[1] = handles[0];
-  EXPECT_EQ(0, barc_window_set_split(window, &request));
-  request.tabs[1] = handles[1];
-  EXPECT_EQ(0, barc_window_set_split(window, &request));
+  ExpectSplitRequestsRefused(window, {handles[0], foreign}, handles[0]);
+  ExpectSplitRequestsRefused(window, {handles[0], handles[0]}, handles[0]);
+  ExpectSplitRequestsRefused(window, {handles[0], handles[1]}, handles[0]);
   EXPECT_EQ(1u, barc_window_tab_count(window));
   EXPECT_EQ(1u, barc_window_tab_count(personal));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       SplitCatalogSettlesAndCommitsFinalResize) {
+                       SplitRequestsLeaveTheDiscoveryCatalogUnchanged) {
   const int32_t window = browser()->GetSessionID().id();
   std::array<int32_t, 4> handles{barc_window_tab_at(window, 0)};
   for (size_t i = 1; i < handles.size(); ++i) {
@@ -6256,41 +6452,18 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   base::ScopedClosureRunner unsubscribe(base::BindOnce(barc_discovery_unobserve, token));
   base::RunLoop().RunUntilIdle();
   events.revisions.clear();
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 0, {handles[0], handles[1], handles[2], handles[3]},
-                           {0.25, 0.5, 0.75}, handles[0]};
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
+  ExpectSplitRequestsRefused(window, {handles[0], handles[1], handles[2], handles[3]},
+                             handles[0]);
+  base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(events.revisions.empty());
+  // The app's own pane layout is not engine split state either.
+  PlacePanes(browser(), {{window, handles[0]}, {window, handles[1]},
+                         {window, handles[2]}, {window, handles[3]}});
   base::RunLoop().RunUntilIdle();
-  ASSERT_EQ(1u, events.revisions.size());
-  const auto settled = events.revisions.size();
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(settled, events.revisions.size());
-
-  auto* physical = views::AsViewClass<MultiContentsView>(
-      BrowserView::GetBrowserViewForBrowser(browser())
-          ->GetContentsContainerViewFor(tabs::TabHandle(handles[0]).Get()->GetContents())
-          ->parent());
-  ASSERT_TRUE(physical);
-  physical->DeprecatedLayoutImmediately();
-  physical->OnResizeDivider(1, 30, /*done_resizing=*/false);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(settled, events.revisions.size());
-  BarcSplitLayout dragged{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &dragged));
-  // Finalization must notify even when its values equal the last drag update.
-  physical->OnResizeDivider(1, 30, /*done_resizing=*/true);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(settled + 1, events.revisions.size());
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &actual));
-  EXPECT_DOUBLE_EQ(base::span(dragged.dividers)[1], base::span(actual.dividers)[1]);
-  EXPECT_GT(base::span(actual.dividers)[1], 0.5);
-  const auto final_count = events.revisions.size();
-  barc_discovery_unobserve(token);
-  physical->OnResizeDivider(1, -30, /*done_resizing=*/true);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_EQ(final_count, events.revisions.size());
+  BarcSplitLayout state{sizeof(BarcSplitLayout)};
+  EXPECT_EQ(0, barc_window_get_split(window, 0, &state));
+  EXPECT_EQ(4u, barc_window_tab_count(window));
+  EXPECT_EQ(handles[0], browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -6310,20 +6483,22 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
       document.querySelector('#draft').value = 'split-' + $1;
     )", static_cast<int>(i))));
   }
-  const BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 1,
-      {handles[0], handles[1], handles[2], handles[3]},
-      {0.18, 0.43, 0.78}, handles[1]};
   ASSERT_EQ(1, barc_tab_select(window, handles[1]));
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
   auto* strip = browser()->GetTabStripModel();
-  auto* const source_widget =
-      BrowserView::GetBrowserViewForBrowser(browser())->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(browser());
+  ASSERT_TRUE(host);
   const int32_t personal = Open(kSharedPersonal, window, BARC_PROFILE_BLANK);
   ASSERT_NE(0, personal);
+  NSView* root = bark::test::HostRoot(browser());
   for (size_t moving : {3u, 1u, 0u}) {
     SCOPED_TRACE(moving);
     ASSERT_EQ(1, barc_window_select(window));
-    ASSERT_EQ(1, barc_window_set_split(window, &request));
+    const auto panes = PlacePanes(browser(), {{window, handles[0]}, {window, handles[1]},
+                                              {window, handles[2]}, {window, handles[3]}});
+    std::vector<NSRect> frames;
+    for (NSView* pane : panes) {
+      frames.push_back(pane.frame);
+    }
     const int32_t destination = barc_window_new_peer(window);
     ASSERT_NE(0, destination);
     CloseTransferDestination cancel(strip, destination, personal);
@@ -6333,7 +6508,7 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
     EXPECT_EQ(4, strip->count());
     EXPECT_FALSE(UnloadController::From(browser())->is_attempting_to_close_browser());
     EXPECT_EQ(handles[1], strip->GetActiveTab()->GetHandle().raw_value());
-    EXPECT_EQ(SharedWindow(personal), source_widget->selected_browser_view()->browser());
+    EXPECT_EQ(SharedWindow(personal), host->selected()->browser());
     for (size_t i = 0; i < handles.size(); ++i) {
       auto* tab = tabs::TabHandle(handles[i]).Get();
       ASSERT_TRUE(tab);
@@ -6342,6 +6517,11 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
       EXPECT_EQ(static_cast<int>(i), content::EvalJs(pages[i], "window.marker.pane"));
       EXPECT_EQ("split-" + std::to_string(i),
                 content::EvalJs(pages[i], "document.querySelector('#draft').value"));
+      EXPECT_EQ(panes[i], (__bridge NSView*)barc_tab_native_view(window, handles[i]));
+      if (i != moving) {
+        EXPECT_EQ(root, panes[i].superview);
+        EXPECT_TRUE(NSEqualRects(frames[i], panes[i].frame));
+      }
     }
   }
 }
@@ -6374,95 +6554,86 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return enterprise_data_protection::IsScreenShareBlocked(protected_contents);
   }));
-  auto* widget = BrowserView::GetBrowserViewForBrowser(browser())->browser_widget();
-  ASSERT_TRUE(widget->AreScreenshotsAllowed());
-  // Preserve the existing two-pane path as well as the extra enrolled panes.
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 0, {handles[0], handles[3]}, {0.5}, handles[0]};
   ASSERT_EQ(1, barc_tab_select(window, handles[0]));
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  EXPECT_FALSE(widget->AreScreenshotsAllowed());
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &actual));
-  ASSERT_EQ(1, barc_window_clear_split(window, 0, &actual));
-  EXPECT_TRUE(widget->AreScreenshotsAllowed());
-  request = {sizeof(BarcSplitLayout), 4, 0, {handles[0], handles[1], handles[2], handles[3]},
-             {0.25, 0.5, 0.75}, handles[0]};
-  ASSERT_EQ(1, barc_window_set_split(window, &request));
-  EXPECT_FALSE(widget->AreScreenshotsAllowed());
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &actual));
-  ASSERT_EQ(1, barc_window_clear_split(window, 0, &actual));
-  EXPECT_TRUE(widget->AreScreenshotsAllowed());
+  MountSelectedHostPage(browser());
+  auto* widget = bark::BarkWindowHost::ForBrowser(browser())->widget();
+  ASSERT_TRUE(base::test::RunUntil([&] { return widget->AreScreenshotsAllowed(); }));
+  ExpectSplitRequestsRefused(window, {handles[0], handles[3]}, handles[0]);
+  // Preserve the two-pane path as well as the extra panes.
+  PlacePanes(browser(), {{window, handles[0]}, {window, handles[3]}});
+  EXPECT_TRUE(base::test::RunUntil([&] { return !widget->AreScreenshotsAllowed(); }));
+  MountSelectedHostPage(browser());
+  EXPECT_TRUE(base::test::RunUntil([&] { return widget->AreScreenshotsAllowed(); }));
+  PlacePanes(browser(), {{window, handles[0]}, {window, handles[1]},
+                         {window, handles[2]}, {window, handles[3]}});
+  EXPECT_TRUE(base::test::RunUntil([&] { return !widget->AreScreenshotsAllowed(); }));
+  MountSelectedHostPage(browser());
+  EXPECT_TRUE(base::test::RunUntil([&] { return widget->AreScreenshotsAllowed(); }));
   EXPECT_EQ(protected_contents, tabs::TabHandle(handles[3]).Get()->GetContents());
 }
 #endif
 
-namespace {
-class ReentrantResizeDelegate final : public MultiContentsViewDelegateImpl {
- public:
-  ReentrantResizeDelegate(BrowserWindowInterface& browser,
-                          base::OnceClosure action)
-      : MultiContentsViewDelegateImpl(browser), action_(std::move(action)) {}
-  void ResizeDividers(base::span<const double>, bool) override {
-    auto action = std::move(action_);
-    std::move(action).Run();
-  }
- private:
-  base::OnceClosure action_;
-};
-}  // namespace
-
 IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest,
-                       ResizeCallbackCanShrinkCloseOrDestroyPresentedSplit) {
-  auto* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
-  // Exercise actual Views ownership without violating TabStripModel's ban on
-  // reentrant mutations from its own observer callbacks.
-  for (int mode = 0; mode < 3; ++mode) {
-    SCOPED_TRACE(mode);
-    MultiContentsView* multi = nullptr;
-    bool called = false;
-    auto delegate = std::make_unique<ReentrantResizeDelegate>(
-        *browser(), base::BindLambdaForTesting([&] {
-          called = true;
-          if (mode == 0) {
-            multi->ShowSplitView(split_tabs::SplitTabVisualData(
-                split_tabs::SplitTabLayout::kSideBySide, 0.5));
-          } else if (mode == 1) {
-            multi->CloseSplitView();
-          } else {
-            browser_view->RemoveChildViewT(multi).reset();
-          }
-        }));
-    multi = browser_view->AddChildView(std::make_unique<MultiContentsView>(
-        browser_view, std::move(delegate)));
-    multi->SetBounds(0, 0, 1000, 600);
-    const std::array<double, 3> dividers{0.25, 0.5, 0.75};
-    multi->ShowSplitView(split_tabs::SplitTabVisualData(
-        split_tabs::SplitTabLayout::kSideBySide, dividers));
-    multi->DeprecatedLayoutImmediately();
-    std::vector<MultiContentsResizeArea*> areas;
-    for (const auto& child : multi->children()) {
-      if (auto* area = views::AsViewClass<MultiContentsResizeArea>(child.get()))
-        areas.push_back(area);
-    }
-    ASSERT_EQ(3u, areas.size());
-    ASSERT_FALSE(areas.back()->bounds().IsEmpty());
-    views::ViewTracker alive(multi);
-    const ui::KeyEvent key(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
-                           ui::EF_NONE);
-    EXPECT_TRUE(areas.back()->OnKeyPressed(key));
-    EXPECT_TRUE(called);
-    if (mode == 2) {
-      EXPECT_FALSE(alive);
-    } else {
-      ASSERT_TRUE(alive);
-      EXPECT_EQ(mode == 0 ? 2u : 1u, multi->GetPaneCount());
-      browser_view->RemoveChildViewT(multi).reset();
+                       AppPaneResizeCanShrinkCloseOrRemoveASplit) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const int32_t id = browser()->GetSessionID().id();
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  std::array<int32_t, 3> handles{};
+  std::array<NSView*, 3> panes{};
+  NSView* root = bark::test::HostRoot(browser());
+  for (size_t i = 0; i < handles.size(); ++i) {
+    handles[i] = barc_tab_create(id, url.spec().c_str(), 1);
+    ASSERT_NE(0, handles[i]);
+    ASSERT_TRUE(content::WaitForLoadStop(tabs::TabHandle(handles[i]).Get()->GetContents()));
+    panes[i] = (__bridge NSView*)barc_tab_native_view(id, handles[i]);
+    ASSERT_NE(nil, panes[i]);
+    panes[i].frame = NSMakeRect(i * 266, 0, 266, 600);
+    [root addSubview:panes[i]];
+  }
+  ASSERT_EQ(1, barc_window_show(id));
+  auto contents = [&](size_t i) { return tabs::TabHandle(handles[i]).Get()->GetContents(); };
+  auto width = [&](size_t i) { return content::EvalJs(contents(i), "innerWidth").ExtractInt(); };
+  for (size_t i = 0; i < handles.size(); ++i) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return contents(i)->GetVisibility() == content::Visibility::VISIBLE && width(i) == 266;
+    }));
+  }
+  // Two panes take the third pane's room.
+  panes[0].frame = NSMakeRect(0, 0, 400, 600);
+  panes[1].frame = NSMakeRect(400, 0, 400, 600);
+  [panes[2] removeFromSuperview];
+  EXPECT_TRUE(base::test::RunUntil([&] { return width(0) == 400 && width(1) == 400; }));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return contents(2)->GetVisibility() == content::Visibility::HIDDEN; }));
+  // Closing the split leaves one pane filling the page area.
+  [panes[1] removeFromSuperview];
+  panes[0].frame = root.bounds;
+  const int root_width = NSWidth(root.bounds);
+  EXPECT_TRUE(base::test::RunUntil([&] { return width(0) == root_width; }));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return contents(1)->GetVisibility() == content::Visibility::HIDDEN; }));
+  // Removing every pane hides the last one; every tab and its page stay live.
+  [panes[0] removeFromSuperview];
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return contents(0)->GetVisibility() == content::Visibility::HIDDEN; }));
+  for (size_t i = 0; i < handles.size(); ++i) {
+    EXPECT_EQ(panes[i], (__bridge NSView*)barc_tab_native_view(id, handles[i]));
+    EXPECT_TRUE(contents(i)->GetPrimaryMainFrame()->IsRenderFrameLive());
+  }
+  std::vector<views::View*> pending{
+      bark::BarkWindowHost::ForBrowser(browser())->widget()->GetRootView()};
+  while (!pending.empty()) {
+    views::View* view = pending.back();
+    pending.pop_back();
+    EXPECT_FALSE(views::IsViewClass<MultiContentsView>(view));
+    for (views::View* child : view->children()) {
+      pending.push_back(child);
     }
   }
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       SplitIdentityIsThePresentationGeneration) {
+                       SplitStateRequestsLeaveDocumentsAndSelection) {
   const int32_t work = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   ASSERT_NE(0, work);
   const int32_t first = barc_window_tab_at(work, 0);
@@ -6476,36 +6647,19 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
       "window.marker={live:1}; document.body.innerHTML='<input id=draft>';"
       "draft.value='old-pane';"));
   ASSERT_EQ(1, barc_tab_select(work, first));
-  BarcSplitLayout old_request{sizeof(BarcSplitLayout), 2, 0, {first, second}, {0.4}, first, 0};
-  ASSERT_EQ(1, barc_window_set_split(work, &old_request));
-  BarcSplitLayout old{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, first, &old));
-  EXPECT_EQ(1u, old.kind);
-  EXPECT_EQ(0, old.collection);
-  ASSERT_NE(0u, old.generation);
+  ExpectSplitRequestsRefused(work, {first, second}, first);
   ASSERT_EQ(1, barc_tab_select(work, unrelated));
-  BarcSplitLayout untouched{sizeof(BarcSplitLayout)};
-  untouched.count = 99;
-  EXPECT_EQ(0, barc_window_get_split(work, 0, &untouched));
-  EXPECT_EQ(0, barc_window_get_split(work, first, &untouched));
-  EXPECT_EQ(99u, untouched.count);
-  EXPECT_EQ(0, barc_window_clear_split(work, first, &old));
 
   const int32_t personal = Open(kSharedPersonal, work, BARC_PROFILE_BLANK);
   const int32_t personal_first = barc_window_tab_at(personal, 0);
   const int32_t personal_second = barc_tab_create(personal, "about:blank", 0);
   ASSERT_NE(0, personal_second);
   ASSERT_EQ(1, barc_tab_select(personal, personal_first));
-  BarcSplitLayout replacement{sizeof(BarcSplitLayout), 2, 1, {personal_first, personal_second},
-                               {0.6}, personal_first, 0};
-  ASSERT_EQ(1, barc_window_set_split(personal, &replacement));
-  BarcSplitLayout new_layout{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(personal, 0, &new_layout));
   BarcDiscoveryWindow before{sizeof(BarcDiscoveryWindow)};
   ASSERT_EQ(1, barc_window_discovery_state(personal, &before));
   ASSERT_EQ(personal, before.selected_client);
-  // The former split's expectation cannot clear the current one.
-  EXPECT_EQ(0, barc_window_clear_split(work, first, &old));
+  ExpectSplitRequestsRefused(personal, {personal_first, personal_second}, personal_first);
+  ExpectSplitRequestsRefused(work, {first, second}, first);
   EXPECT_EQ(unrelated, SharedWindow(work)->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
   EXPECT_EQ(page, tabs::TabHandle(first).Get()->GetContents());
   EXPECT_EQ(1, content::EvalJs(page, "marker.live"));
@@ -6517,26 +6671,6 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   EXPECT_EQ(before.active_tab, after.active_tab);
   EXPECT_EQ(before.flags & (BARC_DISCOVERY_PHYSICAL_ACTIVE | BARC_DISCOVERY_PHYSICAL_VISIBLE),
             after.flags & (BARC_DISCOVERY_PHYSICAL_ACTIVE | BARC_DISCOVERY_PHYSICAL_VISIBLE));
-
-  // Equal geometry after remove and recreate is a different presentation.
-  ASSERT_EQ(1, barc_window_clear_split(personal, 0, &new_layout));
-  ASSERT_EQ(1, barc_window_select(work));
-  ASSERT_EQ(1, barc_tab_select(work, first));
-  ASSERT_EQ(1, barc_window_set_split(work, &old_request));
-  BarcSplitLayout recreated{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, first, &recreated));
-  EXPECT_NE(old.generation, recreated.generation);
-  EXPECT_EQ(0, barc_window_clear_split(work, first, &old));
-  // A later native resize likewise wins over the old expectation.
-  views::AsViewClass<MultiContentsView>(
-      BrowserView::GetBrowserViewForBrowser(SharedWindow(work))
-          ->GetContentsContainerViewFor(page)->parent())
-      ->OnResizeDivider(0, 40, true);
-  EXPECT_EQ(0, barc_window_clear_split(work, first, &recreated));
-  BarcSplitLayout current{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, first, &current));
-  EXPECT_EQ(recreated.generation, current.generation);
-  EXPECT_NE(base::span(recreated.dividers)[0], base::span(current.dividers)[0]);
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -6548,26 +6682,22 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
     ASSERT_NE(0, handles[i]);
   }
   ASSERT_EQ(1, barc_tab_select(window, handles[0]));
-  const BarcSplitLayout initial{sizeof(BarcSplitLayout), 2, 0, {handles[0], handles[1]}, {0.4}, handles[0], 0};
-  ASSERT_EQ(1, barc_window_set_split(window, &initial));
-  BarcSplitLayout old{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, handles[0], &old));
-  EXPECT_EQ(handles[0], old.active_tab);
+  ASSERT_EQ(1, barc_window_show(window));
+  ExpectSplitRequestsRefused(window, {handles[0], handles[1]}, handles[0]);
+  PlacePanes(browser(), {{window, handles[0]}, {window, handles[1]}});
+  auto contents = [&](size_t i) { return tabs::TabHandle(handles[i]).Get()->GetContents(); };
   ASSERT_EQ(1, barc_tab_select(window, handles[3]));
-  const BarcSplitLayout replacement{sizeof(BarcSplitLayout), 2, 1, {handles[2], handles[3]}, {0.6}, handles[3], 0};
-  ASSERT_EQ(1, barc_window_set_split(window, &replacement));
-  BarcSplitLayout selected{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &selected));
-  ASSERT_NE(old.generation, selected.generation);
-  EXPECT_EQ(handles[3], selected.active_tab);
-  EXPECT_EQ(0, barc_window_clear_split(window, handles[0], &old));
-  BarcSplitLayout current{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(window, 0, &current));
-  EXPECT_EQ(selected.generation, current.generation);
-  EXPECT_EQ(selected.active_tab, current.active_tab);
-  EXPECT_EQ(selected.orientation, current.orientation);
-  EXPECT_DOUBLE_EQ(selected.dividers[0], current.dividers[0]);
-  EXPECT_EQ(0, barc_window_get_split(window, handles[0], &current));
+  ExpectSplitRequestsRefused(window, {handles[2], handles[3]}, handles[3]);
+  PlacePanes(browser(), {{window, handles[2]}, {window, handles[3]}});
+  EXPECT_EQ(handles[3], browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  for (size_t i : {0u, 1u}) {
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return contents(i)->GetVisibility() == content::Visibility::HIDDEN; }));
+  }
+  for (size_t i : {2u, 3u}) {
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return contents(i)->GetVisibility() == content::Visibility::VISIBLE; }));
+  }
   EXPECT_EQ(4u, barc_window_tab_count(window));
 }
 
@@ -6607,16 +6737,14 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_EQ(1, barc_tab_execute_command(work_id, tab_id, BARC_PAGE_VIDEO_PIP_TOGGLE));
   ASSERT_TRUE(base::test::RunUntil([&] { return !contents->HasPictureInPictureVideo(); }));
   EXPECT_EQ(0u, events.events.back().flags & BARC_TAB_VIDEO_PIP);
-  // Actual document PiP is observed separately, and this video command refuses it.
-  ASSERT_TRUE(content::ExecJs(contents,
-      "(async () => { window.testDocumentPip = await "
-      "documentPictureInPicture.requestWindow({width:320,height:240}); })()"));
-  ASSERT_TRUE(base::test::RunUntil([&] { return contents->HasPictureInPictureDocument(); }));
-  EXPECT_NE(0u, events.events.back().flags & BARC_TAB_DOCUMENT_PIP);
-  EXPECT_EQ(0, barc_tab_execute_command(work_id, tab_id, BARC_PAGE_VIDEO_PIP_TOGGLE));
-  EXPECT_TRUE(contents->HasPictureInPictureDocument());
-  ASSERT_TRUE(content::ExecJs(contents, "window.testDocumentPip.close()"));
-  ASSERT_TRUE(base::test::RunUntil([&] { return !contents->HasPictureInPictureDocument(); }));
+  // Bark windows never host a document picture-in-picture browser: the page's
+  // request opens no PiP document and the observed state never reports one.
+  const size_t browsers = GlobalBrowserCollection::GetInstance()->GetSize();
+  EXPECT_TRUE(content::ExecJs(contents,
+      "documentPictureInPicture.requestWindow({width:320,height:240})"
+      ".then(() => {}, () => {})"));
+  EXPECT_FALSE(contents->HasPictureInPictureDocument());
+  EXPECT_EQ(browsers, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(0u, events.events.back().flags & BARC_TAB_DOCUMENT_PIP);
   const int32_t peer = barc_window_new_peer(work_id);
   ASSERT_GT(peer, 0);
@@ -6779,7 +6907,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       PhysicalPanesKeepOriginalProfileContainersAndProtection) {
+                       PhysicalPanesKeepOriginalProfileOwnersAndProtection) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
@@ -6795,19 +6923,14 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
 #endif
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
   Navigate(personal, embedded_test_server()->GetURL("/title2.html"));
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
-  ASSERT_EQ(widget, personal_view->browser_widget());
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  ASSERT_EQ(host, bark::BarkWindowHost::ForBrowser(personal));
   ASSERT_NE(work->GetProfile(), personal->GetProfile());
+  auto* widget = host->widget();
   auto* work_contents = work->GetTabStripModel()->GetActiveWebContents();
   auto* personal_contents = personal->GetTabStripModel()->GetActiveWebContents();
-  auto* work_container = work_view->GetContentsContainerViewFor(work_contents);
-  auto* personal_container = personal_view->GetContentsContainerViewFor(personal_contents);
-  auto* work_parent = work_container->parent();
-  auto* personal_parent = personal_container->parent();
-  const auto work_owned = work_view->GetContentsContainerViews();
-  const auto personal_owned = personal_view->GetContentsContainerViews();
+  const int32_t work_tab = barc_window_tab_at(work_id, 0);
+  const int32_t personal_tab = barc_window_tab_at(personal_id, 0);
   const int32_t background_handle = barc_tab_create(work_id, "about:blank", 0);
   ASSERT_NE(0, background_handle);
   auto* background_contents = tabs::TabHandle(background_handle).Get()->GetContents();
@@ -6819,96 +6942,52 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
       "window.liveDraft={value:'personal'};document.body.innerHTML='<input id=draft>';draft.value='personal';"));
   ASSERT_EQ(1, barc_window_select(work_id));
   NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  EXPECT_EQ(0, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  ExpectSplitRequestsRefused(work_id, {work_tab, personal_tab}, work_tab);
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  widget->LayoutRootViewIfNecessary();
-  std::array<tabs::TabInterface*, 2> panes{
-      tabs::TabInterface::MaybeGetFromContents(work_contents),
-      tabs::TabInterface::MaybeGetFromContents(personal_contents)};
-  const auto layout = split_tabs::SplitTabVisualData::EqualSplit(
-      split_tabs::SplitTabLayout::kSideBySide, panes.size());
-  ASSERT_TRUE(widget->PresentBarcTabs(panes, layout, panes[0]));
-  auto* physical = views::AsViewClass<MultiContentsView>(work_container->parent());
-  ASSERT_TRUE(physical && physical->is_physical_presentation());
-  EXPECT_EQ(physical, personal_container->parent());
-  EXPECT_EQ(work_view, work_container->browser_view());
-  EXPECT_EQ(personal_view, personal_container->browser_view());
-  EXPECT_EQ(work_owned, work_view->GetContentsContainerViews());
-  EXPECT_EQ(personal_owned, personal_view->GetContentsContainerViews());
-  EXPECT_TRUE(work_container->GetVisible() && personal_container->GetVisible());
-  EXPECT_EQ(work_contents, work_container->contents_view()->web_contents());
-  EXPECT_EQ(personal_contents, personal_container->contents_view()->web_contents());
-  // Wrong-Widget/duplicate/capacity refusal must not destroy or reparent its input.
-  auto* foreign = BrowserView::GetBrowserViewForBrowser(browser())->GetActiveContentsContainerView();
-  auto* foreign_parent = foreign->parent();
-  EXPECT_FALSE(physical->AddPresentedContainer(foreign));
-  EXPECT_EQ(foreign_parent, foreign->parent());
-  EXPECT_FALSE(physical->AddPresentedContainer(work_container));
-  EXPECT_EQ(physical, work_container->parent());
-  ASSERT_TRUE(physical->AddPresentedContainer(work_owned[2]));
-  ASSERT_TRUE(physical->AddPresentedContainer(work_owned[3]));
-  auto* untouched = personal_owned[2]->parent();
-  EXPECT_FALSE(physical->AddPresentedContainer(personal_owned[2]));
-  EXPECT_EQ(untouched, personal_owned[2]->parent());
+  const auto panes = PlacePanes(work, {{work_id, work_tab}, {personal_id, personal_tab}});
   for (int i = 0; i < 4; ++i) {
-    widget->SelectBarcPresentedContents(i % 2 ? work_contents : personal_contents);
-    EXPECT_EQ(i % 2 ? work_view : personal_view, widget->selected_browser_view());
-    EXPECT_EQ(physical, work_container->parent());
-    EXPECT_EQ(physical, personal_container->parent());
-    EXPECT_TRUE(work_container->GetVisible() && personal_container->GetVisible());
+    ASSERT_EQ(1, barc_window_select(i % 2 ? work_id : personal_id));
+    EXPECT_EQ(i % 2 ? work : personal, host->selected()->browser());
+    for (NSView* pane : panes) {
+      EXPECT_EQ(root, pane.superview);
+    }
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return work_contents->GetVisibility() == content::Visibility::VISIBLE &&
+             personal_contents->GetVisibility() == content::Visibility::VISIBLE;
+    }));
     EXPECT_EQ(content::Visibility::HIDDEN, background_contents->GetVisibility());
+    EXPECT_EQ(work, tabs::TabHandle(work_tab).Get()->GetBrowserWindowInterface());
+    EXPECT_EQ(personal, tabs::TabHandle(personal_tab).Get()->GetBrowserWindowInterface());
 #if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
-    widget->UpdateBarcPresentedScreenshotPolicy();
-    EXPECT_FALSE(widget->AreScreenshotsAllowed());
-    personal_view->ApplyScreenshotSettings(true);
+    // The protected Work pane keeps the window out of captures whichever
+    // profile is selected.
+    host->UpdateCaptureProtection();
     EXPECT_FALSE(widget->AreScreenshotsAllowed());
 #endif
   }
-  // The actual owner-bound modal hosts use their pane's current native geometry.
-  const gfx::Size dialog(80, 40);
-  for (auto* pane : {work_container, personal_container}) {
-    const auto bounds = pane->ConvertRectToWidget(pane->GetLocalBounds());
-    const auto position = pane->web_contents_modal_dialog_host()->GetDialogPosition(dialog);
-    EXPECT_TRUE(bounds.Contains(gfx::Rect(position, dialog)));
-    EXPECT_EQ(pane->size(), pane->web_contents_modal_dialog_host()->GetMaximumDialogSize());
-  }
+  EXPECT_TRUE(host->IsPageMounted(work_contents));
+  EXPECT_TRUE(host->IsPageMounted(personal_contents));
+  EXPECT_FALSE(host->IsPageMounted(background_contents));
   EXPECT_EQ("work", content::EvalJs(work_contents, "draft.value"));
   EXPECT_EQ("personal", content::EvalJs(personal_contents, "draft.value"));
   EXPECT_EQ("work", content::EvalJs(work_contents, "liveDraft.value"));
   EXPECT_EQ("personal", content::EvalJs(personal_contents, "liveDraft.value"));
-  widget->ClearBarcPresentedTabs();
-  EXPECT_EQ(work_parent, work_container->parent());
-  EXPECT_EQ(personal_parent, personal_container->parent());
-  EXPECT_EQ(work_owned, work_view->GetContentsContainerViews());
-  EXPECT_EQ(personal_owned, personal_view->GetContentsContainerViews());
+  MountSelectedHostPage(personal);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return work_contents->GetVisibility() == content::Visibility::HIDDEN; }));
+  EXPECT_EQ(work_contents, work->GetTabStripModel()->GetActiveWebContents());
+  EXPECT_EQ(personal_contents, personal->GetTabStripModel()->GetActiveWebContents());
 }
 
-class ReplaceZoomOnDismiss : public views::WidgetObserver {
- public:
-  ReplaceZoomOnDismiss(views::Widget* widget, base::OnceClosure replace)
-      : replace_(std::move(replace)) {
-    observation_.Observe(widget);
-  }
-  void OnWidgetClosing(views::Widget*) override { Replace(); }
-  void OnWidgetVisibilityChanged(views::Widget*, bool visible) override {
-    if (!visible) {
-      Replace();
-    }
-  }
-  void OnWidgetDestroying(views::Widget*) override { observation_.Reset(); }
-  bool replaced() const { return !replace_; }
-
- private:
-  void Replace() {
-    if (replace_) {
-      std::move(replace_).Run();
-    }
-  }
-  base::OnceClosure replace_;
-  base::ScopedObservation<views::Widget, views::WidgetObserver> observation_{this};
-};
-
 class BarcPresentedPaneCommandsBrowserTest : public BarcDiscoveryBrowserTest {
+ public:
+  void SetUp() override {
+    ui_controls::EnableUIControls();
+    BarcDiscoveryBrowserTest::SetUp();
+  }
+
  protected:
   void SetUpOnMainThread() override {
     BarcDiscoveryBrowserTest::SetUpOnMainThread();
@@ -6954,92 +7033,42 @@ IN_PROC_BROWSER_TEST_F(BarcPresentedPaneCommandsBrowserTest,
   ASSERT_EQ(1, barc_tab_select(personal_id, b1));
   ASSERT_EQ(1, barc_window_select(work_id));
   ASSERT_EQ(1, barc_tab_select(work_id, a1));
-  auto* widget = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  widget->LayoutRootViewIfNecessary();
-  ASSERT_TRUE(widget->SetBarcPresentedTabs(panes,
-      split_tabs::SplitTabVisualData::EqualSplit(split_tabs::SplitTabLayout::kSideBySide, 4), panes[0]));
+  const auto views = PlacePanes(work, {{work_id, a1}, {personal_id, b1},
+                                       {work_id, a2}, {personal_id, b2}});
+  NSWindow* window = views[0].window;
+  [NSApp activateIgnoringOtherApps:YES];
+  bark::BarkBrowserWindow::FromBrowser(work)->Activate();
+  ASSERT_TRUE(base::test::RunUntil([&] { return window.isKeyWindow; }));
   for (size_t i : {2u, 3u, 0u, 1u}) {
     SCOPED_TRACE("pane=" + std::to_string(i));
     auto* contents = panes[i]->GetContents();
-    auto* previous_owner = widget->selected_browser_view()->browser();
-    auto* previous_zoom = ZoomBubbleCoordinator::From(previous_owner);
-    auto previous_zoom_widget = previous_zoom ? previous_zoom->GetBubbleWidget()
-                                             : base::WeakPtr<views::Widget>();
-    widget->SelectBarcPresentedContents(contents);
+    ASSERT_TRUE(bark::test::ClickInView(views[i]));
     auto* owner = panes[i]->GetBrowserWindowInterface();
-    ASSERT_EQ(owner, widget->selected_browser_view()->browser());
-    ExpectPageBelowOnlyNativeTop(widget->selected_browser_view(), 0);
-    EXPECT_EQ(contents, owner->GetTabStripModel()->GetActiveWebContents());
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return host->selected()->browser() == owner &&
+             owner->GetTabStripModel()->GetActiveWebContents() == contents;
+    }));
     EXPECT_TRUE(panes[i]->IsActivated());
-    if (previous_owner != owner && previous_zoom_widget) {
-      EXPECT_TRUE(previous_zoom_widget->IsClosed());
-      EXPECT_FALSE(previous_zoom_widget->IsVisible());
-    }
     EXPECT_DOUBLE_EQ(
         0, zoom::ZoomController::FromWebContents(contents)->GetZoomLevel());
     EXPECT_EQ(1, barc_tab_execute_command(owner->GetSessionID().id(),
         panes[i]->GetHandle().raw_value(), BARC_PAGE_ZOOM_IN));
     EXPECT_GT(zoom::ZoomController::FromWebContents(contents)->GetZoomLevel(), 0);
-    auto* zoom = ZoomBubbleCoordinator::From(owner);
-    ASSERT_TRUE(zoom);
-    ASSERT_TRUE(zoom->bubble());
-    EXPECT_TRUE(zoom->bubble()->GetWidget()->IsVisible());
-    if (i == 2) {
-      // A real close click may precede client selection in the same UI turn.
-      // The coordinator's visible-bubble accessor is already null at this point.
-      auto closing = zoom->GetBubbleWidget();
-      ASSERT_TRUE(closing);
-      ReplaceZoomOnDismiss select_while_closing(
-          closing.get(), base::BindLambdaForTesting([&] {
-            ASSERT_TRUE(closing);
-            ASSERT_TRUE(closing->IsClosed());
-            ASSERT_TRUE(closing->IsVisible());
-            EXPECT_FALSE(zoom->bubble());
-            widget->SelectBarcPresentedContents(panes[3]->GetContents());
-            EXPECT_EQ(personal, widget->selected_browser_view()->browser());
-            EXPECT_EQ(panes[3]->GetContents(),
-                      personal->GetTabStripModel()->GetActiveWebContents());
-          }));
-      zoom->Hide();
-      EXPECT_TRUE(select_while_closing.replaced());
-      ASSERT_TRUE(closing);
-      EXPECT_TRUE(closing->IsClosed());
-      EXPECT_FALSE(closing->IsVisible());
-    }
+    // A Bark window has no Chromium zoom bubble; the app shows the level.
+    EXPECT_EQ(nullptr, ZoomBubbleCoordinator::From(owner));
     EXPECT_EQ(0, barc_tab_execute_command(owner->GetSessionID().id(),
         panes[i ^ 2u]->GetHandle().raw_value(), BARC_PAGE_ZOOM_IN));
   }
-  // A close/visibility observer may create a newer zoom UI for the old owner.
-  // Dismiss only the captured widget; the replacement must still block handoff.
-  auto* zoom = ZoomBubbleCoordinator::From(personal);
-  ASSERT_TRUE(zoom);
-  auto original = zoom->GetBubbleWidget();
-  ASSERT_TRUE(original);
-  {
-    ReplaceZoomOnDismiss replace(original.get(), base::BindLambdaForTesting([&] {
-      zoom->Show(panes[1]->GetContents(), ZoomBubbleView::AUTOMATIC);
-    }));
-    widget->SelectBarcPresentedContents(panes[0]->GetContents());
-    EXPECT_TRUE(replace.replaced());
-    EXPECT_EQ(personal, widget->selected_browser_view()->browser());
-    auto replacement = zoom->GetBubbleWidget();
-    ASSERT_TRUE(replacement);
-    EXPECT_NE(original.get(), replacement.get());
-    EXPECT_TRUE(replacement->IsVisible());
-    EXPECT_FALSE(replacement->IsClosed());
-    if (original) {
-      EXPECT_TRUE(original->IsClosed());
-      EXPECT_FALSE(original->IsVisible());
-    }
-  }
-  widget->ClearBarcPresentedTabs();
+  ASSERT_EQ(personal, host->selected()->browser());
+  ASSERT_TRUE(bark::test::ClickInView(views[0]));
+  ASSERT_TRUE(base::test::RunUntil([&] { return host->selected()->browser() == work; }));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       BorrowedPaneTransferReturnsOwnershipBeforeLogicalClose) {
+                       MixedPaneTransferLeavesTheOtherProfilesPaneInPlace) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
@@ -7050,27 +7079,24 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   Navigate(personal, embedded_test_server()->GetURL("/title2.html"));
   auto* work_contents = work->GetTabStripModel()->GetActiveWebContents();
   auto* personal_contents = personal->GetTabStripModel()->GetActiveWebContents();
-  auto* work_tab = tabs::TabInterface::MaybeGetFromContents(work_contents);
-  auto* personal_tab = tabs::TabInterface::MaybeGetFromContents(personal_contents);
-  const int32_t moving = work_tab->GetHandle().raw_value();
+  const int32_t moving = barc_window_tab_at(work_id, 0);
+  const int32_t staying = barc_window_tab_at(personal_id, 0);
   const int history = work_contents->GetController().GetEntryCount();
   ASSERT_TRUE(content::ExecJs(work_contents,
       "window.liveObject={value:'moving'};document.body.innerHTML='<input id=draft>';draft.value='moving';"));
   ASSERT_TRUE(content::ExecJs(personal_contents, "window.liveObject={value:'survivor'}"));
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
-  auto host_alive = widget->GetWeakPtr();
-  const auto native = widget->GetNativeWindow();
-  auto* personal_container = personal_view->GetContentsContainerViewFor(personal_contents);
-  auto* personal_parent = personal_container->parent();
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  auto host_alive = host->GetWeakPtr();
+  const auto native = host->widget()->GetNativeWindow();
   ASSERT_EQ(1, barc_window_select(work_id));
-  std::array<tabs::TabInterface*, 2> panes{work_tab, personal_tab};
-  ASSERT_TRUE(widget->PresentBarcTabs(panes,
-      split_tabs::SplitTabVisualData::EqualSplit(split_tabs::SplitTabLayout::kSideBySide, 2), work_tab));
+  NSView* root = Admit(work_id);
+  ASSERT_EQ(1, barc_window_show(work_id));
+  const auto panes = PlacePanes(work, {{work_id, moving}, {personal_id, staying}});
+  RetiredPageViews retired(host);
   const int32_t destination = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto source_alive = work->GetWeakPtr();
   ASSERT_EQ(1, barc_tab_transfer(work_id, moving, destination));
+  EXPECT_TRUE(std::ranges::contains(retired.tabs, moving));
   EXPECT_EQ(work_contents, tabs::TabHandle(moving).Get()->GetContents());
   EXPECT_EQ(SharedWindow(destination), tabs::TabHandle(moving).Get()->GetBrowserWindowInterface());
   EXPECT_EQ(history, work_contents->GetController().GetEntryCount());
@@ -7084,186 +7110,104 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   }
   EXPECT_FALSE(source_alive);
   ASSERT_TRUE(host_alive);
-  ASSERT_EQ(personal_view->browser_widget(), widget);
-  EXPECT_EQ(native, personal_view->GetNativeWindow());
-  EXPECT_EQ(personal_parent, personal_container->parent());
-  EXPECT_FALSE(widget->HasBarcPresentedContents(personal_view));
-  EXPECT_EQ(personal_contents, personal_container->contents_view()->web_contents());
+  ASSERT_EQ(host, bark::BarkWindowHost::ForBrowser(personal));
+  EXPECT_EQ(native, personal->GetWindow()->GetNativeWindow());
+  EXPECT_EQ(root, panes[1].superview);
+  EXPECT_EQ(panes[1], (__bridge NSView*)barc_tab_native_view(personal_id, staying));
+  EXPECT_EQ(personal_contents, personal->GetTabStripModel()->GetActiveWebContents());
   EXPECT_EQ("survivor", content::EvalJs(personal_contents, "liveObject.value"));
 }
 
-namespace {
-class CloseLogicalOwnerOnBorrow : public views::ViewObserver {
- public:
-  CloseLogicalOwnerOnBorrow(views::View* root,
-                            ContentsContainerView* target, base::OnceClosure action)
-      : target_(target), action_(std::move(action)) { root_.Observe(root); }
-  void OnChildViewAdded(views::View* observed, views::View* child) override {
-    if (root_.IsObservingSource(observed)) {
-      auto* physical = views::AsViewClass<MultiContentsView>(child);
-      if (physical && physical->is_physical_presentation()) {
-        presentation_.Observe(physical);
-      }
-    } else if (child == target_.view() && !requested_) {
-      requested_ = true;
-      std::move(action_).Run();
-    }
-  }
-  void OnViewIsDeleting(views::View* view) override {
-    if (root_.IsObservingSource(view)) { root_.Reset(); }
-    if (presentation_.IsObservingSource(view)) { presentation_.Reset(); }
-  }
-  bool requested() const { return requested_; }
- private:
-  views::ViewTracker target_;
-  base::OnceClosure action_;
-  bool requested_ = false;
-  base::ScopedObservation<views::View, views::ViewObserver> root_{this};
-  base::ScopedObservation<views::View, views::ViewObserver> presentation_{this};
-};
-}  // namespace
-
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       BorrowHierarchyCloseWaitsUntilExactOwnerReturn) {
+                       MountedOtherProfileCloseKeepsTheSelectedPane) {
   for (bool via_bridge : {false, true}) {
-
-  const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
-  const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
-  auto* work = SharedWindow(work_id);
-  auto* personal = SharedWindow(personal_id);
-  ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* work_contents = work->GetTabStripModel()->GetActiveWebContents();
-  auto* personal_contents = personal->GetTabStripModel()->GetActiveWebContents();
-  auto* work_container = work_view->GetContentsContainerViewFor(work_contents);
-  auto* original_parent = work_container->parent();
-  auto* widget = work_view->browser_widget();
-  auto alive = widget->GetWeakPtr();
-  auto owner_alive = personal->GetWeakPtr();
-  ASSERT_EQ(1, barc_window_select(work_id));
-  {
-    CloseLogicalOwnerOnBorrow observed(widget->non_client_view(),
-        personal_view->GetContentsContainerViewFor(personal_contents),
-        base::BindLambdaForTesting([&] {
-          if (via_bridge) { EXPECT_EQ(1, barc_window_close(personal_id)); }
-          else { personal->GetWindow()->Close(); }
-        }));
-    std::array<tabs::TabInterface*, 2> panes{
-        tabs::TabInterface::MaybeGetFromContents(work_contents),
-        tabs::TabInterface::MaybeGetFromContents(personal_contents)};
-    ASSERT_TRUE(widget->PresentBarcTabs(panes,
-        split_tabs::SplitTabVisualData::EqualSplit(split_tabs::SplitTabLayout::kSideBySide, 2), panes[0]));
-    EXPECT_TRUE(observed.requested());
-    // Request acceptance did not destroy the returning/adding View stack.
-    ASSERT_TRUE(owner_alive);
-    EXPECT_FALSE(owner_alive->IsDeleteScheduled());
-  }
-  content::RunAllTasksUntilIdle();
-  if (owner_alive) {
-    ASSERT_TRUE(owner_alive->IsDeleteScheduled());
-    ASSERT_TRUE(owner_alive->GetTabStripModel()->empty());
-    BrowserManagerService::SynchronouslyDestroyBrowser(owner_alive.get());
-  }
-  EXPECT_FALSE(owner_alive);
-  ASSERT_TRUE(alive);
-  EXPECT_EQ(original_parent, work_container->parent());
-  EXPECT_EQ(work_contents, work_container->contents_view()->web_contents());
-  EXPECT_EQ(work_view, widget->selected_browser_view());
+    SCOPED_TRACE(via_bridge ? "bridge" : "window");
+    const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
+    const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
+    auto* work = SharedWindow(work_id);
+    auto* personal = SharedWindow(personal_id);
+    ASSERT_TRUE(work && personal);
+    auto* work_contents = work->GetTabStripModel()->GetActiveWebContents();
+    auto* host = bark::BarkWindowHost::ForBrowser(work);
+    auto alive = host->GetWeakPtr();
+    auto owner_alive = personal->GetWeakPtr();
+    ASSERT_EQ(1, barc_window_select(work_id));
+    NSView* root = Admit(work_id);
+    const auto panes = PlacePanes(work, {{work_id, barc_window_tab_at(work_id, 0)},
+                                         {personal_id, barc_window_tab_at(personal_id, 0)}});
+    if (via_bridge) {
+      EXPECT_EQ(1, barc_window_close(personal_id));
+    } else {
+      personal->GetWindow()->Close();
+    }
+    content::RunAllTasksUntilIdle();
+    if (owner_alive) {
+      ASSERT_TRUE(owner_alive->IsDeleteScheduled());
+      ASSERT_TRUE(owner_alive->GetTabStripModel()->empty());
+      BrowserManagerService::SynchronouslyDestroyBrowser(owner_alive.get());
+    }
+    EXPECT_FALSE(owner_alive);
+    ASSERT_TRUE(alive);
+    EXPECT_EQ(root, panes[0].superview);
+    EXPECT_EQ(work_contents, work->GetTabStripModel()->GetActiveWebContents());
+    EXPECT_EQ(work, host->selected()->browser());
+    ASSERT_EQ(1, barc_window_close(work_id));
+    ASSERT_TRUE(base::test::RunUntil([&] { return !alive; }));
   }
 }
 
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       BorrowHierarchyRejectsBridgeTransferWithoutDetaching) {
+                       MountedPaneTransferRetiresItsViewAndKeepsItsDocument) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   const int32_t destination = Open(kSharedPersonal, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
-  auto* a = work->GetTabStripModel()->GetActiveWebContents();
   auto* b = personal->GetTabStripModel()->GetActiveWebContents();
-  auto* tab = tabs::TabInterface::MaybeGetFromContents(b);
-  const int32_t moving = tab->GetHandle().raw_value();
+  const int32_t moving = barc_window_tab_at(personal_id, 0);
   ASSERT_EQ(1, barc_window_select(work_id));
-  {
-    CloseLogicalOwnerOnBorrow observed(widget->non_client_view(),
-        personal_view->GetContentsContainerViewFor(b),
-        base::BindLambdaForTesting([&] {
-          EXPECT_EQ(0, barc_tab_transfer(personal_id, moving, destination));
-          EXPECT_EQ(personal, tabs::TabHandle(moving).Get()->GetBrowserWindowInterface());
-        }));
-    std::array<tabs::TabInterface*, 2> panes{
-        tabs::TabInterface::MaybeGetFromContents(a), tab};
-    ASSERT_TRUE(widget->PresentBarcTabs(panes,
-        split_tabs::SplitTabVisualData::EqualSplit(split_tabs::SplitTabLayout::kSideBySide, 2), panes[0]));
-    EXPECT_TRUE(observed.requested());
-    EXPECT_EQ(personal, tabs::TabHandle(moving).Get()->GetBrowserWindowInterface());
-  }
-  widget->ClearBarcPresentedTabs();
+  Admit(work_id);
+  PlacePanes(work, {{work_id, barc_window_tab_at(work_id, 0)}, {personal_id, moving}});
+  RetiredPageViews retired(bark::BarkWindowHost::ForBrowser(work));
+  ASSERT_EQ(1, barc_tab_transfer(personal_id, moving, destination));
+  EXPECT_TRUE(std::ranges::contains(retired.tabs, moving));
+  EXPECT_EQ(SharedWindow(destination), tabs::TabHandle(moving).Get()->GetBrowserWindowInterface());
+  EXPECT_EQ(b, tabs::TabHandle(moving).Get()->GetContents());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       BorrowedNativeDestructionReturnsEveryProfileBeforeTeardown) {
+                       NativeWindowCloseWithMixedPanesEndsEveryProfile) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* widget = work_view->browser_widget();
-  auto host_alive = widget->GetWeakPtr();
+  auto* host = bark::BarkWindowHost::ForBrowser(work);
+  auto host_alive = host->GetWeakPtr();
   auto work_alive = work->GetWeakPtr();
   auto personal_alive = personal->GetWeakPtr();
   ASSERT_EQ(1, barc_window_select(work_id));
-  std::array<tabs::TabInterface*, 2> panes{
-      tabs::TabInterface::MaybeGetFromContents(work->GetTabStripModel()->GetActiveWebContents()),
-      tabs::TabInterface::MaybeGetFromContents(personal->GetTabStripModel()->GetActiveWebContents())};
-  ASSERT_TRUE(widget->PresentBarcTabs(panes,
-      split_tabs::SplitTabVisualData::EqualSplit(split_tabs::SplitTabLayout::kSideBySide, 2), panes[0]));
-  // This deliberately bypasses the bridge guard/normal logical-close queue.
-  // OnNativeWidgetDestroying must restore views before any original owner dies.
-  [widget->GetNativeWindow().GetNativeNSWindow() close];
+  Admit(work_id);
+  PlacePanes(work, {{work_id, barc_window_tab_at(work_id, 0)},
+                    {personal_id, barc_window_tab_at(personal_id, 0)}});
+  // This deliberately bypasses the bridge and the window's close request.
+  [host->widget()->GetNativeWindow().GetNativeNSWindow() close];
   content::RunAllTasksUntilIdle();
   EXPECT_FALSE(host_alive);
   EXPECT_FALSE(work_alive);
   EXPECT_FALSE(personal_alive);
 }
 
-namespace {
-class TryPresentationDuringOwnerReconcile : public views::ViewObserver {
- public:
-  TryPresentationDuringOwnerReconcile(views::View* view, base::OnceClosure action, bool when_visible = false)
-      : action_(std::move(action)), when_visible_(when_visible) { observation_.Observe(view); }
-  void OnViewVisibilityChanged(views::View* view, views::View*, bool) override {
-    if (view->GetVisible() == when_visible_ && action_) {
-      std::move(action_).Run();
-    }
-  }
-  void OnViewIsDeleting(views::View*) override { observation_.Reset(); }
- private:
-  base::OnceClosure action_;
-  const bool when_visible_;
-  base::ScopedObservation<views::View, views::ViewObserver> observation_{this};
-};
-}  // namespace
-
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       MixedSplitPreparesSingletonAndInactiveOwnerWithoutCollections) {
+                       MixedPanesShowInactiveTabsWithoutChangingTheirOwners) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
   ASSERT_NE(work->GetProfile(), personal->GetProfile());
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
-  ASSERT_EQ(widget, personal_view->browser_widget());
   const int32_t a = barc_window_tab_at(work_id, 0);
   const int32_t b = barc_window_tab_at(personal_id, 0);
   const int32_t hidden = barc_tab_create(personal_id, "about:blank", 0);
@@ -7275,129 +7219,73 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
       "window.exactDraft={value:'inactive'};document.body.innerHTML='<input id=draft>';draft.value='kept';"));
   ASSERT_EQ(1, barc_window_select(work_id));
   NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  EXPECT_EQ(0, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 0, {a, hidden}, {.4}, a};
-  ASSERT_EQ(1, barc_window_set_split(work_id, &request));
-  BarcSplitLayout old{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(personal_id, hidden, &old));
-  EXPECT_EQ(1u, old.kind);
-  EXPECT_EQ(0, old.collection);
-  EXPECT_GT(old.generation, 0u);
-  EXPECT_EQ(a, old.active_tab);
+  ExpectSplitRequestsRefused(work_id, {a, hidden}, a);
+  PlacePanes(work, {{work_id, a}, {personal_id, hidden}});
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return hidden_contents->GetVisibility() == content::Visibility::VISIBLE; }));
   EXPECT_EQ(b, personal->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  EXPECT_EQ(a, work->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
   EXPECT_FALSE(tabs::TabHandle(a).Get()->GetSplit());
   EXPECT_FALSE(tabs::TabHandle(hidden).Get()->GetSplit());
   EXPECT_EQ(hidden_contents, tabs::TabHandle(hidden).Get()->GetContents());
   EXPECT_EQ(work_contents, tabs::TabHandle(a).Get()->GetContents());
 
-  // Replacing the composition prepares another inactive tab of this same owner.
+  // Replacing the panes shows another inactive tab of the same owner.
   const int32_t third = barc_tab_create(personal_id, "about:blank", 0);
   ASSERT_GT(third, 0);
-  BarcSplitLayout replacement{sizeof(BarcSplitLayout), 3, 1, {a, hidden, third}, {.3, .7}, a};
-  ASSERT_EQ(1, barc_window_set_split(work_id, &replacement));
-  BarcSplitLayout current{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &current));
-  EXPECT_EQ(1u, current.kind);
-  EXPECT_NE(old.generation, current.generation);
-  EXPECT_EQ(0, barc_window_clear_split(work_id, a, &old));
-  BarcSplitLayout retained{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(personal_id, hidden, &retained));
-  EXPECT_EQ(current.generation, retained.generation);
-  EXPECT_EQ(3u, retained.count);
+  ExpectSplitRequestsRefused(work_id, {a, hidden, third}, a);
+  PlacePanes(work, {{work_id, a}, {personal_id, hidden}, {personal_id, third}});
+  EXPECT_EQ(b, personal->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
   EXPECT_EQ("inactive", content::EvalJs(hidden_contents, "exactDraft.value"));
   EXPECT_EQ("kept", content::EvalJs(hidden_contents, "draft.value"));
-
-  // A foreign physical owner cannot partially replace the mounted layout.
-  const int32_t other = Open(kSharedPersonal, 0, BARC_PROFILE_BLANK);
-  const int32_t other_tab = barc_window_tab_at(other, 0);
-  request.tabs[1] = other_tab;
-  ASSERT_EQ(1, barc_window_select(work_id));
-  EXPECT_EQ(0, barc_window_set_split(work_id, &request));
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &retained));
-  EXPECT_EQ(current.generation, retained.generation);
-  bool reentered = false;
-  bool admitted_during_clear = true;
-  {
-    auto* third_container = personal_view->GetContentsContainerViewFor(
-        tabs::TabHandle(third).Get()->GetContents());
-    ASSERT_TRUE(third_container);
-    TryPresentationDuringOwnerReconcile observed(third_container,
-        base::BindLambdaForTesting([&] {
-          reentered = true;
-          std::array<tabs::TabInterface*, 2> panes{
-              tabs::TabHandle(a).Get(), tabs::TabHandle(hidden).Get()};
-          admitted_during_clear = widget->SetBarcPresentedTabs(panes,
-              split_tabs::SplitTabVisualData::EqualSplit(
-                  split_tabs::SplitTabLayout::kSideBySide, 2), panes[0]);
-        }));
-    EXPECT_EQ(1, barc_window_clear_split(personal_id, hidden, &current));
-  }
-  EXPECT_TRUE(reentered);
-  EXPECT_FALSE(admitted_during_clear);
-  EXPECT_FALSE(widget->HasBarcPresentedTabs());
-  request.tabs[1] = hidden;
-  ASSERT_EQ(1, barc_window_set_split(work_id, &request));
-  BarcSplitLayout newer{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &newer));
-  EXPECT_NE(current.generation, newer.generation);
-  EXPECT_EQ(0, barc_window_clear_split(work_id, a, &current));
-  BarcSplitLayout still_new{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &still_new));
-  EXPECT_EQ(newer.generation, still_new.generation);
-  EXPECT_EQ(1, barc_window_clear_split(work_id, a, &newer));
-  EXPECT_EQ(work_contents, work_view->GetActiveContentsContainerView()->contents_view()->web_contents());
-  EXPECT_EQ(tabs::TabHandle(b).Get()->GetContents(),
-            personal_view->GetActiveContentsContainerView()->contents_view()->web_contents());
+  MountSelectedHostPage(work);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return hidden_contents->GetVisibility() == content::Visibility::HIDDEN; }));
   EXPECT_EQ(b, personal->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
   EXPECT_FALSE(tabs::TabHandle(hidden).Get()->GetSplit());
   EXPECT_EQ("kept", content::EvalJs(hidden_contents, "draft.value"));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       MixedSplitBorrowRefusalPreservesNewerOwnerSelection) {
+                       MixedPanePlacementKeepsANewerOwnerSelection) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
   const int32_t a = barc_window_tab_at(work_id, 0);
   const int32_t b = barc_window_tab_at(personal_id, 0);
   const int32_t newer = barc_tab_create(work_id, "about:blank", 0);
   ASSERT_GT(newer, 0);
   ASSERT_EQ(1, barc_window_select(work_id));
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  auto* personal_container = personal_view->GetActiveContentsContainerView();
-  CloseLogicalOwnerOnBorrow observed(widget->non_client_view(), personal_container,
+  ExpectSplitRequestsRefused(work_id, {a, b}, a);
+  // A tab activation made while the other profile's page enters the window
+  // stands after the panes are placed.
+  RunWhenVisible observed(personal->GetTabStripModel()->GetActiveWebContents(),
       base::BindLambdaForTesting([&] {
         auto* strip = work->GetTabStripModel();
         strip->ActivateTabAt(strip->GetIndexOfTab(tabs::TabHandle(newer).Get()));
       }));
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 0, {a, b}, {.5}, a};
-  EXPECT_EQ(0, barc_window_set_split(work_id, &request));
-  EXPECT_TRUE(observed.requested());
-  EXPECT_FALSE(widget->HasBarcPresentedTabs());
+  PlacePanes(work, {{work_id, a}, {personal_id, b}});
+  ASSERT_TRUE(base::test::RunUntil([&] { return observed.ran(); }));
   EXPECT_EQ(newer, work->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
-  EXPECT_EQ(tabs::TabHandle(newer).Get()->GetContents(),
-            work_view->GetActiveContentsContainerView()->contents_view()->web_contents());
   EXPECT_EQ(b, personal->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       MixedSplitHierarchyRefusalRestoresPriorPresentationOnly) {
+                       RefusedSplitRequestLeavesThePlacedPanes) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
   const int32_t a = barc_window_tab_at(work_id, 0);
   const int32_t b = barc_window_tab_at(personal_id, 0);
   const int32_t extra = barc_tab_create(personal_id, "about:blank", 0);
@@ -7406,80 +7294,54 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   ASSERT_TRUE(content::NavigateToURL(contents, GURL("data:text/html,live-draft")));
   ASSERT_TRUE(content::ExecJs(contents, "window.exactObject={draft:'unchanged'};"));
   ASSERT_EQ(1, barc_window_select(work_id));
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  BarcSplitLayout initial{sizeof(BarcSplitLayout), 2, 0, {a, b}, {.4}, a};
-  ASSERT_EQ(1, barc_window_set_split(work_id, &initial));
-  BarcSplitLayout before{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &before));
-  auto* target = personal_view->GetContentsContainerViewFor(contents);
-  CloseLogicalOwnerOnBorrow observed(widget->non_client_view(), target,
-      base::BindLambdaForTesting([&] { widget->ClearBarcPresentedTabs(); }));
-  BarcSplitLayout replacement{sizeof(BarcSplitLayout), 3, 1, {a, b, extra}, {.3, .7}, a};
-  EXPECT_EQ(0, barc_window_set_split(work_id, &replacement));
-  EXPECT_TRUE(observed.requested());
-  BarcSplitLayout after{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &after));
-  EXPECT_EQ(1u, after.kind);
-  EXPECT_EQ(2u, after.count);
-  EXPECT_EQ(a, after.tabs[0]);
-  EXPECT_EQ(b, after.tabs[1]);
-  EXPECT_EQ(a, after.active_tab);
-  EXPECT_EQ(before.orientation, after.orientation);
-  EXPECT_DOUBLE_EQ(before.dividers[0], after.dividers[0]);
-  EXPECT_NE(before.generation, after.generation);
-  EXPECT_EQ(0, barc_window_clear_split(work_id, a, &before));
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)header));
-  EXPECT_EQ(work_view, widget->selected_browser_view());
+  const auto panes = PlacePanes(work, {{work_id, a}, {personal_id, b}});
+  ExpectSplitRequestsRefused(work_id, {a, b, extra}, a);
+  EXPECT_EQ(root, panes[0].superview);
+  EXPECT_EQ(root, panes[1].superview);
+  EXPECT_EQ(2u, root.subviews.count);
+  EXPECT_EQ(content::Visibility::HIDDEN,
+            tabs::TabHandle(extra).Get()->GetContents()->GetVisibility());
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)root));
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
   EXPECT_EQ(contents, tabs::TabHandle(b).Get()->GetContents());
   EXPECT_EQ("unchanged", content::EvalJs(contents, "exactObject.draft"));
-  EXPECT_EQ(1, barc_window_clear_split(work_id, a, &after));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
-                       MixedToLocalClearCannotOverwriteNewerSameOwnerTab) {
+                       MixedToLocalPanesKeepANewerSameOwnerTab) {
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work && personal);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* personal_view = BrowserView::GetBrowserViewForBrowser(personal);
-  auto* widget = work_view->browser_widget();
   const int32_t a = barc_window_tab_at(work_id, 0);
   const int32_t b = barc_window_tab_at(personal_id, 0);
   const int32_t newer = barc_tab_create(work_id, "about:blank", 0);
   const int32_t hidden = barc_tab_create(personal_id, "about:blank", 0);
   ASSERT_TRUE(newer && hidden);
   ASSERT_EQ(1, barc_window_select(work_id));
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  BarcSplitLayout mixed{sizeof(BarcSplitLayout), 3, 0, {a, b, hidden}, {.3, .6}, a};
-  ASSERT_EQ(1, barc_window_set_split(work_id, &mixed));
-  auto* target = personal_view->GetContentsContainerViewFor(
-      tabs::TabHandle(hidden).Get()->GetContents());
-  ASSERT_TRUE(target);
-  const uint64_t epoch = widget->barc_selection_epoch();
-  bool reentered = false;
-  TryPresentationDuringOwnerReconcile observed(target,
-      base::BindLambdaForTesting([&] {
-        reentered = true;
-        auto* strip = work->GetTabStripModel();
-        strip->ActivateTabAt(strip->GetIndexOfTab(tabs::TabHandle(newer).Get()));
-      }));
-  BarcSplitLayout local{sizeof(BarcSplitLayout), 2, 1, {a, newer}, {.5}, a};
-  EXPECT_EQ(0, barc_window_set_split(work_id, &local));
-  EXPECT_TRUE(reentered);
-  EXPECT_EQ(epoch, widget->barc_selection_epoch());
+  ExpectSplitRequestsRefused(work_id, {a, b, hidden}, a);
+  PlacePanes(work, {{work_id, a}, {personal_id, b}, {personal_id, hidden}});
+  auto* leaving = tabs::TabHandle(hidden).Get()->GetContents();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return leaving->GetVisibility() == content::Visibility::VISIBLE; }));
+  // Work's newer tab is activated before the app goes back to Work's own panes.
+  auto* strip = work->GetTabStripModel();
+  strip->ActivateTabAt(strip->GetIndexOfTab(tabs::TabHandle(newer).Get()));
+  ExpectSplitRequestsRefused(work_id, {a, newer}, a);
+  PlacePanes(work, {{work_id, a}, {work_id, newer}});
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return leaving->GetVisibility() == content::Visibility::HIDDEN; }));
   EXPECT_EQ(newer, work->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
-  EXPECT_FALSE(widget->HasBarcPresentedTabs());
   EXPECT_FALSE(tabs::TabHandle(a).Get()->GetSplit());
   EXPECT_FALSE(tabs::TabHandle(newer).Get()->GetSplit());
-  EXPECT_EQ(tabs::TabHandle(newer).Get()->GetContents(),
-            work_view->GetActiveContentsContainerView()->contents_view()->web_contents());
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)header));
+  EXPECT_EQ(b, personal->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)root));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
@@ -7488,31 +7350,27 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
-  auto* work_view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* widget = work_view->browser_widget();
   const int32_t a = barc_window_tab_at(work_id, 0);
   const int32_t b = barc_window_tab_at(personal_id, 0);
   auto* contents = tabs::TabHandle(a).Get()->GetContents();
+  auto* other = tabs::TabHandle(b).Get()->GetContents();
   ASSERT_TRUE(content::NavigateToURL(contents, GURL("data:text/html,owned-draft")));
   ASSERT_TRUE(content::ExecJs(contents, "window.ownedDraft={value:'kept'};"));
   ASSERT_EQ(1, barc_window_select(work_id));
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(work_id, (__bridge void*)header));
+  NSView* root = Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  BarcSplitLayout mixed{sizeof(BarcSplitLayout), 2, 0, {a, b}, {.5}, a};
-  ASSERT_EQ(1, barc_window_set_split(work_id, &mixed));
-  widget->ClearBarcPresentedTabs();
-  BarcSplitLayout restored{sizeof(BarcSplitLayout)};
-  EXPECT_EQ(0, barc_window_get_split(work_id, 0, &restored));
-  ASSERT_EQ(1, barc_window_set_split(work_id, &mixed));
-  BarcSplitLayout mounted{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work_id, 0, &mounted));
-  ASSERT_EQ(1, barc_window_clear_split(work_id, a, &mounted));
-  EXPECT_EQ(0, barc_window_get_split(work_id, 0, &restored));
+  ExpectSplitRequestsRefused(work_id, {a, b}, a);
+  PlacePanes(work, {{work_id, a}, {personal_id, b}});
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return other->GetVisibility() == content::Visibility::VISIBLE; }));
+  MountSelectedHostPage(work);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return other->GetVisibility() == content::Visibility::HIDDEN; }));
   EXPECT_EQ(a, work->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
-  EXPECT_EQ(contents, work_view->GetActiveContentsContainerView()->contents_view()->web_contents());
+  EXPECT_EQ((__bridge NSView*)barc_tab_native_view(work_id, a), root.subviews.firstObject);
+  EXPECT_EQ(1u, root.subviews.count);
   EXPECT_EQ("kept", content::EvalJs(contents, "ownedDraft.value"));
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)header));
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(work_id, (__bridge void*)root));
 }
 
 class BarcPeekBrowserTest : public BarcPromotionDiscoveryBrowserTest {
@@ -7557,7 +7415,7 @@ class BarcPeekBrowserTest : public BarcPromotionDiscoveryBrowserTest {
           EXPECT_TRUE(page->GetContents()->GetController().IsInitialBlankNavigation());
           EXPECT_EQ(nullptr, page->GetContents()->GetController().GetPendingEntry());
           EXPECT_FALSE(page->GetContents()->HasOpener());
-          EXPECT_FALSE(owner->IsSelectedForNativeWindow());
+          EXPECT_NE(page, owner->GetTabStripModel()->GetActiveTab());
           admitted->window = window; admitted->tab = tab;
           admitted->events->token = barc_tab_observe(window, tab,
               NavigationEvents::Receive, admitted->events.get());
@@ -7575,7 +7433,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, MenuIntentIsDocumentBoundAndConsumed
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* source_header = Attach(source_id);
+  NSView* source_header = Admit(source_id);
   ASSERT_TRUE(source_header);
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
@@ -7657,7 +7515,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, AdmissionNavigationRetainsExactLiveP
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* header = Attach(source_id);
+  NSView* header = Admit(source_id);
   ASSERT_TRUE(header);
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
@@ -7696,133 +7554,69 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, AdmissionNavigationRetainsExactLiveP
   EXPECT_TRUE(source->IsSelectedForNativeWindow());
 }
 
-IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardReturnsExactContainerBeforeHideAndClose) {
+IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardCallsAreRefusedWhileTheAppShowsThePeekPage) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* sidebar = Attach(source_id);
-  ASSERT_TRUE(sidebar);
+  NSView* root = Admit(source_id);
   ASSERT_EQ(1, barc_window_show(source_id));
-  auto* source_view = BrowserView::GetBrowserViewForBrowser(source);
-  auto* widget = source_view->browser_widget();
-  widget->LayoutRootViewIfNecessary();
-  const gfx::Rect before_header = source_view->multi_contents_view()->bounds();
   NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      nullptr, (__bridge void*)page_bar, 40));
-  widget->LayoutRootViewIfNecessary();
-  EXPECT_EQ(40, barc::NativeShellHeight(source_view));
-  const gfx::Rect with_header = source_view->multi_contents_view()->bounds();
-  EXPECT_EQ(before_header.width(), with_header.width());
-  EXPECT_EQ(before_header.height() - 40, with_header.height());
-  EXPECT_EQ(before_header.y() + 40, with_header.y());
-  EXPECT_LE(source_view->barc_page_header()->bounds().bottom(), with_header.y());
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, (__bridge void*)page_bar, 38));
-  widget->LayoutRootViewIfNecessary();
-  EXPECT_EQ(before_header.height() - 38, source_view->multi_contents_view()->height());
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, nullptr, 0));
-  widget->LayoutRootViewIfNecessary();
-  EXPECT_EQ(before_header, source_view->multi_contents_view()->bounds());
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
+  EXPECT_EQ(0, barc_window_set_native_header(source_id, (__bridge void*)root,
       nullptr, (__bridge void*)page_bar, 40));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   auto* source_tab = source->GetTabStripModel()->GetActiveTab();
   const int32_t source_tab_id = source_tab->GetHandle().raw_value();
-  const int32_t second = barc_tab_create(source_id, "about:blank", 0);
-  const int32_t third = barc_tab_create(source_id, "about:blank", 0);
-  const int32_t fourth = barc_tab_create(source_id, "about:blank", 0);
-  ASSERT_TRUE(second && third && fourth);
-  BarcSplitLayout local{sizeof(BarcSplitLayout), 4, 0, {source_tab_id, second, third, fourth}, {.2, .5, .8}, source_tab_id};
-  ASSERT_EQ(1, barc_tab_select(source_id, source_tab_id));
-  ASSERT_EQ(1, barc_window_set_split(source_id, &local));
-  BarcSplitLayout original_split{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(source_id, 0, &original_split));
   NavigationEvents source_events, peek_events;
   source_events.token = barc_tab_observe(source_id, source_tab_id,
                                         NavigationEvents::Receive, &source_events);
   const int32_t request = Request(source, embedded_test_server()->GetURL("/title2.html"), source_events);
-  auto [peer_id, peek_id] = Create(source_events.token, request, peek_events);
+  const auto [peer_id, peek_id] = Create(source_events.token, request, peek_events);
+  EXPECT_EQ(source_id, peer_id);
   auto* peek = tabs::TabHandle(peek_id).Get();
   ASSERT_TRUE(peek);
   ASSERT_TRUE(content::WaitForLoadStop(peek->GetContents()));
   ASSERT_TRUE(content::ExecJs(peek->GetContents(), "window.peekIdentity = {value:42};"));
-  // Header configuration belongs to this exact sidebar, not the selected page.
-  // A legal logical-client selection during native attachment cannot strand an
-  // attached replacement behind a false refusal/expected-null retry loop.
-  ASSERT_EQ(1, barc_window_select(source_id));
-  BarcReentrantNativeView* selecting_bar = [[BarcReentrantNativeView alloc] init];
-  __block bool selected_during_header = false;
-  const int32_t header_selection_target = peer_id;
-  selecting_bar.onMove = ^(NSView*) {
-    selected_during_header = true;
-    EXPECT_EQ(1, barc_window_select(header_selection_target));
-  };
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, (__bridge void*)selecting_bar, 40));
-  selecting_bar.onMove = nil;
-  EXPECT_TRUE(selected_during_header);
-  EXPECT_TRUE(SharedWindow(peer_id)->IsSelectedForNativeWindow());
-  page_bar = selecting_bar;
-  EXPECT_EQ(page_bar, source_view->barc_page_header()->native_view().GetNativeNSView());
-  EXPECT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, (__bridge void*)page_bar, 40));
-  ASSERT_EQ(1, barc_window_select(source_id));
-  ASSERT_EQ(1, barc_window_set_split(source_id, &local));
   auto* original = peek->GetContents();
+  // A Bark window has no Chromium card; the app draws the Peek.
   NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 32)];
   NSView* actions = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 28, 96)];
-  const uint64_t card = barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions);
-  ASSERT_NE(0u, card);
-  EXPECT_EQ(1, barc_tab_is_peek_presented(source_id, source_tab_id, peer_id, peek_id,
-      card, (__bridge void*)header, (__bridge void*)actions));
-  EXPECT_TRUE(SharedWindow(peer_id)->IsSelectedForNativeWindow());
-  ExpectNoStockChrome(BrowserView::GetBrowserViewForBrowser(SharedWindow(peer_id)));
-  EXPECT_TRUE(source_tab->GetContents()->ShouldIgnoreInputEventsForTesting());
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(peer_id, (__bridge void*)sidebar));
-  auto* peek_view = BrowserView::GetBrowserViewForBrowser(SharedWindow(peer_id));
-  EXPECT_FALSE(source_view->barc_page_header()->native_view());
-  EXPECT_EQ(page_bar, peek_view->barc_page_header()->native_view().GetNativeNSView());
-  EXPECT_EQ(40, barc::NativeShellHeight(peek_view));
-  EXPECT_EQ(0, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      (__bridge void*)page_bar, nullptr, 0));
+  EXPECT_EQ(0u, barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
+      (__bridge void*)root, (__bridge void*)header, (__bridge void*)actions));
+  EXPECT_EQ(0, barc_tab_is_peek_presented(source_id, source_tab_id, peer_id, peek_id,
+      1, (__bridge void*)header, (__bridge void*)actions));
   EXPECT_EQ(0, barc_tab_hide_peek(source_id, source_tab_id, peer_id, peek_id,
-      card + 1, (__bridge void*)header, (__bridge void*)actions));
-  EXPECT_EQ(1, barc_tab_hide_peek(source_id, source_tab_id, peer_id, peek_id,
-      card, (__bridge void*)header, (__bridge void*)actions));
-  EXPECT_FALSE(source_tab->GetContents()->ShouldIgnoreInputEventsForTesting());
-  EXPECT_TRUE(source->IsSelectedForNativeWindow());
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(source_id, (__bridge void*)sidebar));
-  EXPECT_FALSE(peek_view->barc_page_header()->native_view());
-  EXPECT_EQ(page_bar, source_view->barc_page_header()->native_view().GetNativeNSView());
-  EXPECT_EQ(40, barc::NativeShellHeight(source_view));
+      1, (__bridge void*)header, (__bridge void*)actions));
   EXPECT_FALSE(header.superview);
   EXPECT_FALSE(actions.superview);
+  EXPECT_TRUE(source->IsSelectedForNativeWindow());
+  EXPECT_EQ(source_tab, source->GetTabStripModel()->GetActiveTab());
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(source_id, (__bridge void*)root));
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(source)->widget());
+  PlacePanes(source, {{source_id, source_tab_id}});
+  NSView* card = (__bridge NSView*)barc_tab_native_view(peer_id, peek_id);
+  ASSERT_TRUE(card);
+  bark::test::PlacePage(root, card, NSInsetRect(root.bounds, 40, 40));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return original->GetVisibility() == content::Visibility::VISIBLE; }));
+  EXPECT_TRUE(barc::IsPeekPair(source_tab, peek));
+  EXPECT_EQ(source_tab, source->GetTabStripModel()->GetActiveTab());
+  [card removeFromSuperview];
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return original->GetVisibility() == content::Visibility::HIDDEN; }));
   EXPECT_EQ(original, peek->GetContents());
   EXPECT_EQ(42, content::EvalJs(original, "peekIdentity.value"));
   EXPECT_EQ(1u, peek_events.Count(BARC_TAB_STARTED));
-  EXPECT_EQ(content::Visibility::HIDDEN, original->GetVisibility());
-  const uint64_t next = barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions);
-  ASSERT_GT(next, card);
-  // A real foreground ordinary tab can reuse this helper BWI. It hides the
-  // card without consuming the retained per-source Peek or its live document.
+  // A foreground ordinary tab of the same client leaves the Peek and its page.
   const int32_t ordinary_id = barc_tab_create(peer_id, "about:blank", 1);
   ASSERT_GT(ordinary_id, 0);
   auto ordinary = tabs::TabHandle(ordinary_id).Get()->GetWeakPtr();
-  EXPECT_FALSE(BrowserView::GetBrowserViewForBrowser(source)->browser_widget()->HasBarcPeek());
-  ASSERT_TRUE(barc::IsPeekPair(source_tab, peek));
+  EXPECT_TRUE(barc::IsPeekPair(source_tab, peek));
   ASSERT_EQ(1, barc_tab_select(source_id, source_tab_id));
-  ASSERT_EQ(1, barc_window_detach_native_shell_if_owned(peer_id, (__bridge void*)sidebar));
-  ASSERT_EQ(1, barc_window_attach_native_shell(source_id, (__bridge void*)sidebar));
-  const uint64_t reopened = barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions);
-  ASSERT_GT(reopened, next);
-  EXPECT_TRUE(peek->IsActivated());
-  EXPECT_TRUE(ordinary);
+  PlacePanes(source, {{source_id, source_tab_id}});
+  bark::test::PlacePage(root, card, NSInsetRect(root.bounds, 40, 40));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return original->GetVisibility() == content::Visibility::VISIBLE; }));
   EXPECT_EQ(original, peek->GetContents());
   EXPECT_EQ(42, content::EvalJs(original, "peekIdentity.value"));
   EXPECT_EQ(1u, peek_events.Count(BARC_TAB_STARTED));
@@ -7830,29 +7624,18 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardReturnsExactContainerBeforeHideA
   ASSERT_EQ(1, barc_tab_close(peer_id, peek_id));
   ASSERT_TRUE(base::test::RunUntil([&] { return !alive; }));
   EXPECT_TRUE(source->IsSelectedForNativeWindow());
-  EXPECT_FALSE(header.superview);
-  EXPECT_FALSE(actions.superview);
+  EXPECT_EQ(source_tab, source->GetTabStripModel()->GetActiveTab());
   EXPECT_FALSE(source_tab->GetContents()->ShouldIgnoreInputEventsForTesting());
   EXPECT_TRUE(ordinary);
-  ASSERT_EQ(1, barc_window_set_split(source_id, &local));
-  BarcSplitLayout restored{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(source_id, 0, &restored));
-  EXPECT_NE(0u, restored.generation);
-  EXPECT_EQ(4u, restored.count);
-  EXPECT_EQ(original_split.tabs[3], restored.tabs[3]);
 }
 
-IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardBorrowOwnerDestructionReturnsBeforeHierarchyUnwinds) {
+IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PeekEndsWithItsSourceClient) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* sidebar = Attach(source_id);
-  ASSERT_TRUE(sidebar);
+  NSView* root = Admit(source_id);
   ASSERT_EQ(1, barc_window_show(source_id));
-  NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-      nullptr, (__bridge void*)page_bar, 40));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   auto* source_tab = source->GetTabStripModel()->GetActiveTab();
   const int32_t source_tab_id = source_tab->GetHandle().raw_value();
@@ -7861,19 +7644,18 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardBorrowOwnerDestructionReturnsBef
                                         NavigationEvents::Receive, &source_events);
   const auto [peer_id, peek_id] = Create(source_events.token,
       Request(source, embedded_test_server()->GetURL("/title2.html"), source_events), peek_events);
+  ASSERT_EQ(source_id, peer_id);
   auto* peek = tabs::TabHandle(peek_id).Get();
   ASSERT_TRUE(peek);
   ASSERT_TRUE(content::WaitForLoadStop(peek->GetContents()));
   auto peek_alive = peek->GetWeakPtr();
-  auto* retained_peek = peek->GetContents();
-  const auto retained_document = retained_peek->GetPrimaryMainFrame()->GetDocumentToken();
-  ASSERT_TRUE(content::ExecJs(retained_peek, R"(
-    document.body.innerHTML='<input id=retainedDraft>';
-    retainedDraft.value='still-live';
-    window.retainedNode=document.getElementById('retainedDraft');
-    window.retainedClosure=(()=>{let value=20;return()=>++value})();
-  )"));
-  EXPECT_EQ(21, content::EvalJs(retained_peek, "retainedClosure()"));
+  // Another client keeps the physical window.
+  const int32_t other_id = Open(kSharedPersonal, source_id, BARC_PROFILE_BLANK);
+  ASSERT_GT(other_id, 0);
+  auto* host = bark::BarkWindowHost::ForBrowser(source);
+  ASSERT_EQ(host, bark::BarkWindowHost::ForBrowser(SharedWindow(other_id)));
+  ASSERT_EQ(1, barc_window_select(source_id));
+  RetiredPageViews retired_views(host);
   class RetirementObserver final : public BrowserCollectionObserver {
    public:
     explicit RetirementObserver(int32_t id) : id_(id) {}
@@ -7891,71 +7673,35 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardBorrowOwnerDestructionReturnsBef
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       retirement_observation(&retired);
   retirement_observation.Observe(GlobalBrowserCollection::GetInstance());
+  PlacePanes(source, {{source_id, source_tab_id}});
+  NSView* card = (__bridge NSView*)barc_tab_native_view(peer_id, peek_id);
+  ASSERT_TRUE(card);
+  bark::test::PlacePage(root, card, NSInsetRect(root.bounds, 40, 40));
   auto source_alive = source->GetWeakPtr();
-  auto* source_view = BrowserView::GetBrowserViewForBrowser(source);
-  auto* widget = source_view->browser_widget();
-  views::ViewTracker original_parent(source_view->multi_contents_view());
-  views::ViewTracker moved_child(
-      source_view->GetContentsContainerViewFor(source_tab->GetContents()));
-  CloseLogicalOwnerOnBorrow close(widget->non_client_view(),
-      source_view->GetContentsContainerViewFor(source_tab->GetContents()),
-      base::BindLambdaForTesting([&] {
-        BrowserManagerService::SynchronouslyDestroyBrowser(source_alive.get());
-        EXPECT_FALSE(page_bar.superview);
-        EXPECT_EQ(0, barc_window_set_native_header(source_id, (__bridge void*)sidebar,
-            (__bridge void*)page_bar, nullptr, 0));
-        ASSERT_TRUE(original_parent);
-        EXPECT_FALSE(original_parent.view()->parent());
-        EXPECT_TRUE(original_parent.view()->children().empty());
-        ASSERT_TRUE(moved_child);
-        auto* empty_child = views::AsViewClass<ContentsContainerView>(moved_child.view());
-        ASSERT_TRUE(empty_child);
-        EXPECT_FALSE(empty_child->parent());
-        EXPECT_TRUE(empty_child->children().empty());
-        EXPECT_FALSE(empty_child->browser_view());
-        EXPECT_FALSE(empty_child->contents_view());
-        EXPECT_FALSE(empty_child->web_contents_modal_dialog_host());
-        base::RunLoop().RunUntilIdle();
-        EXPECT_TRUE(original_parent);
-        EXPECT_TRUE(moved_child);
-      }));
-  NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
-  NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-  EXPECT_EQ(0u, barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions));
-  EXPECT_TRUE(close.requested());
-  EXPECT_FALSE(original_parent);
-  EXPECT_FALSE(moved_child);
-  EXPECT_FALSE(source_alive);
-  ASSERT_TRUE(peek_alive);
+  ASSERT_EQ(1, barc_window_close(source_id));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !source_alive; }));
+  EXPECT_FALSE(peek_alive);
   EXPECT_EQ(1, retired.closed);
   EXPECT_TRUE(retired.valid_window);
   EXPECT_EQ(1u, source_events.Count(BARC_TAB_CLOSED));
-  EXPECT_EQ(0u, peek_events.Count(BARC_TAB_CLOSED));
+  EXPECT_EQ(1u, peek_events.Count(BARC_TAB_CLOSED));
+  EXPECT_THAT(retired_views.tabs, testing::UnorderedElementsAre(source_tab_id, peek_id));
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(1, retired.closed);
   EXPECT_EQ(1u, source_events.Count(BARC_TAB_CLOSED));
-  EXPECT_EQ(0u, peek_events.Count(BARC_TAB_CLOSED));
-  EXPECT_EQ(retained_peek, peek_alive->GetContents());
-  EXPECT_EQ(retained_document, retained_peek->GetPrimaryMainFrame()->GetDocumentToken());
-  EXPECT_EQ("still-live", content::EvalJs(retained_peek, "retainedDraft.value"));
-  EXPECT_EQ(true, content::EvalJs(retained_peek, "retainedNode===document.getElementById('retainedDraft')"));
-  EXPECT_EQ(22, content::EvalJs(retained_peek, "retainedClosure()"));
-  EXPECT_FALSE(header.superview);
-  EXPECT_FALSE(actions.superview);
-  auto* peer_view = BrowserView::GetBrowserViewForBrowser(SharedWindow(peer_id));
-  ASSERT_TRUE(peer_view);
-  EXPECT_EQ(peer_view->multi_contents_view(),
-      peer_view->GetContentsContainerViewFor(peek_alive->GetContents())->parent());
+  EXPECT_EQ(1u, peek_events.Count(BARC_TAB_CLOSED));
+  auto* other = SharedWindow(other_id);
+  ASSERT_TRUE(other);
+  EXPECT_EQ(host, bark::BarkWindowHost::ForBrowser(other));
+  EXPECT_FALSE(host->closing());
 }
 
-IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardBorrowPreservesNewerSourceTabSelection) {
+IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, RefusedPeekCardKeepsNewerSelections) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* sidebar = Attach(source_id);
-  ASSERT_TRUE(sidebar);
+  NSView* root = Admit(source_id);
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   auto* source_tab = source->GetTabStripModel()->GetActiveTab();
@@ -7967,49 +7713,36 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, CardBorrowPreservesNewerSourceTabSel
                                         NavigationEvents::Receive, &source_events);
   const auto [peer_id, peek_id] = Create(source_events.token,
       Request(source, embedded_test_server()->GetURL("/title2.html"), source_events), peek_events);
-  auto* source_view = BrowserView::GetBrowserViewForBrowser(source);
-  auto* widget = source_view->browser_widget();
-  CloseLogicalOwnerOnBorrow select(widget->non_client_view(),
-      source_view->GetContentsContainerViewFor(source_tab->GetContents()),
-      base::BindLambdaForTesting([&] {
-        auto* next = tabs::TabHandle(newer).Get();
-        source->GetTabStripModel()->ActivateTabAt(
-            source->GetTabStripModel()->GetIndexOfWebContents(next->GetContents()));
-      }));
+  ASSERT_EQ(source_id, peer_id);
+  ASSERT_EQ(1, barc_tab_select(source_id, newer));
   NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
   NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
   EXPECT_EQ(0u, barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions));
-  ASSERT_TRUE(select.requested());
+      (__bridge void*)root, (__bridge void*)header, (__bridge void*)actions));
   EXPECT_EQ(tabs::TabHandle(newer).Get(), source->GetTabStripModel()->GetActiveTab());
   EXPECT_TRUE(source->IsSelectedForNativeWindow());
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(source_id, (__bridge void*)sidebar));
-  EXPECT_TRUE(tabs::TabHandle(peek_id).Get());
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(source_id, (__bridge void*)root));
+  EXPECT_TRUE(barc::IsPeekPair(source_tab, tabs::TabHandle(peek_id).Get()));
   EXPECT_FALSE(header.superview);
   EXPECT_FALSE(actions.superview);
-  EXPECT_FALSE(widget->HasBarcPeek());
+  // A newer selection of another client in the window stays as well.
   ASSERT_EQ(1, barc_tab_select(source_id, source_tab_id));
-  const int32_t previous = barc_tab_create(peer_id, "about:blank", 0);
-  const int32_t replacement = barc_tab_create(peer_id, "about:blank", 0);
-  ASSERT_TRUE(previous && replacement);
-  auto* peer = SharedWindow(peer_id);
-  auto* model = peer->GetTabStripModel();
-  model->ActivateTabAt(model->GetIndexOfWebContents(tabs::TabHandle(previous).Get()->GetContents()));
-  CloseLogicalOwnerOnBorrow select_peer(widget->non_client_view(),
-      source_view->GetContentsContainerViewFor(source_tab->GetContents()),
-      base::BindLambdaForTesting([&] {
-        model->ActivateTabAt(model->GetIndexOfWebContents(tabs::TabHandle(replacement).Get()->GetContents()));
-      }));
+  const int32_t other_id = Open(kSharedPersonal, source_id, BARC_PROFILE_BLANK);
+  auto* other = SharedWindow(other_id);
+  ASSERT_TRUE(other);
+  const int32_t replacement = barc_tab_create(other_id, "about:blank", 0);
+  ASSERT_GT(replacement, 0);
+  ASSERT_EQ(1, barc_window_select(other_id));
+  ASSERT_EQ(1, barc_tab_select(other_id, replacement));
   EXPECT_EQ(0u, barc_tab_present_peek(source_id, source_tab_id, peer_id, peek_id,
-      (__bridge void*)sidebar, (__bridge void*)header, (__bridge void*)actions));
-  ASSERT_TRUE(select_peer.requested());
-  // Refusal must not restore the operation's former peer tab over this newer
-  // selection, even though the physical logical-owner epoch did not change.
-  EXPECT_EQ(tabs::TabHandle(replacement).Get(), model->GetActiveTab());
-  EXPECT_TRUE(source->IsSelectedForNativeWindow());
-  EXPECT_EQ(1, barc_window_native_shell_is_owned(source_id, (__bridge void*)sidebar));
-  EXPECT_TRUE(tabs::TabHandle(peek_id).Get());
-  EXPECT_FALSE(widget->HasBarcPeek());
+      (__bridge void*)root, (__bridge void*)header, (__bridge void*)actions));
+  EXPECT_EQ(tabs::TabHandle(replacement).Get(), other->GetTabStripModel()->GetActiveTab());
+  EXPECT_TRUE(other->IsSelectedForNativeWindow());
+  EXPECT_EQ(source_tab, source->GetTabStripModel()->GetActiveTab());
+  EXPECT_EQ(1, barc_window_native_shell_is_owned(other_id, (__bridge void*)root));
+  EXPECT_TRUE(barc::IsPeekPair(source_tab, tabs::TabHandle(peek_id).Get()));
+  EXPECT_FALSE(header.superview);
+  EXPECT_FALSE(actions.superview);
 }
 
 IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, EitherBeforeUnloadVetoRetainsBothPages) {
@@ -8017,8 +7750,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, EitherBeforeUnloadVetoRetainsBothPag
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* source_header = Attach(source_id);
-  ASSERT_TRUE(source_header);
+  ASSERT_TRUE(Admit(source_id));
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   const int32_t source_tab = barc_window_tab_at(source_id, 0);
@@ -8034,67 +7766,63 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, EitherBeforeUnloadVetoRetainsBothPag
   source_events.token = barc_tab_observe(source_id, source_tab, NavigationEvents::Receive, &source_events);
   const auto [peer_id, peek_id] = Create(source_events.token,
       Request(source, embedded_test_server()->GetURL("/title2.html"), source_events), peek_events);
+  ASSERT_EQ(source_id, peer_id);
   auto source_alive = tabs::TabHandle(source_tab).Get()->GetWeakPtr();
   auto peek_alive = tabs::TabHandle(peek_id).Get()->GetWeakPtr();
   ASSERT_TRUE(peek_alive && content::WaitForLoadStop(peek_alive->GetContents()));
-  auto* widget = BrowserView::GetBrowserViewForBrowser(source)->browser_widget();
   for (const auto& page : {source_alive, peek_alive}) {
     ASSERT_TRUE(content::ExecJs(page->GetContents(),
         "document.body.innerHTML='<input id=draft>';draft.value='keep';"
         "window.liveMarker={};onbeforeunload=()=> 'keep draft';"));
     content::PrepContentsForBeforeUnloadTest(page->GetContents());
   }
-  ASSERT_EQ(1, barc_tab_close(source_id, source_tab));
-  auto* source_prompt = ui_test_utils::WaitForAppModalDialog();
-  ASSERT_EQ(source_alive->GetContents(), source_prompt->web_contents());
-  // A concurrent unrelated extension/tab close must refuse its own attempt,
-  // not reset this cohort's shared controller or dispatch a second dialog.
-  ASSERT_EQ(1, barc_tab_close(source_id, other_id));
-  EXPECT_TRUE(other);
-  EXPECT_EQ(1u, other_events.Count(BARC_TAB_CLOSE_CANCELLED));
-  EXPECT_TRUE(widget->HasPhysicalClosePending());
-  source_prompt->view()->AcceptAppModalDialog();
+  // The app closes a Peek before its source; the Peek's refusal keeps both.
+  ASSERT_EQ(1, barc_tab_close(peer_id, peek_id));
   auto* peek_prompt = ui_test_utils::WaitForAppModalDialog();
   ASSERT_EQ(peek_alive->GetContents(), peek_prompt->web_contents());
-  // Source consent has not destroyed either page while Peek can still refuse.
-  ASSERT_TRUE(source_alive && peek_alive);
   peek_prompt->view()->CancelAppModalDialog();
-  ASSERT_TRUE(base::test::RunUntil([&] { return !widget->HasPhysicalClosePending(); }));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return peek_events.Count(BARC_TAB_CLOSE_CANCELLED) == 1; }));
   ASSERT_TRUE(source_alive && peek_alive);
   EXPECT_TRUE(barc::IsPeekPair(source_alive.get(), peek_alive.get()));
   EXPECT_EQ(0u, source_events.Count(BARC_TAB_CLOSED));
   EXPECT_EQ(0u, peek_events.Count(BARC_TAB_CLOSED));
-  EXPECT_EQ(1u, source_events.Count(BARC_TAB_CLOSE_CANCELLED));
-  EXPECT_EQ(0, content::EvalJs(other->GetContents(), "beforeCount"));
+  EXPECT_EQ(0u, source_events.Count(BARC_TAB_CLOSE_CANCELLED));
   for (const auto& page : {source_alive, peek_alive})
     EXPECT_EQ("keep", content::EvalJs(page->GetContents(), "draft.value"));
+  // The source's refusal keeps both, also when it asks again from the refusal.
   const auto peek_cancellations_before_retry = peek_events.Count(BARC_TAB_CLOSE_CANCELLED);
   bool retried = false;
   source_events.on_cancelled = base::BindLambdaForTesting([&] {
     retried = true;
-    // Real synchronous native tabstrip retry from the refusal callout. The
-    // old continuation must not reset the new request's gesture/controller.
     source_alive->GetBrowserWindowInterface()->GetTabStripModel()->CloseWebContents(
         source_alive->GetContents(), TabCloseTypes::CLOSE_USER_GESTURE);
   });
   ASSERT_EQ(1, barc_tab_close(source_id, source_tab));
-  source_prompt = ui_test_utils::WaitForAppModalDialog();
+  auto* source_prompt = ui_test_utils::WaitForAppModalDialog();
   ASSERT_EQ(source_alive->GetContents(), source_prompt->web_contents());
   source_prompt->view()->CancelAppModalDialog();
   ASSERT_TRUE(base::test::RunUntil([&] { return retried; }));
   ASSERT_TRUE(source_alive && peek_alive);
-  EXPECT_TRUE(source_alive->GetContents()->GetClosedByUserGesture());
   EXPECT_EQ(peek_cancellations_before_retry, peek_events.Count(BARC_TAB_CLOSE_CANCELLED));
   source_prompt = ui_test_utils::WaitForAppModalDialog();
   ASSERT_EQ(source_alive->GetContents(), source_prompt->web_contents());
   source_prompt->view()->CancelAppModalDialog();
-  ASSERT_TRUE(base::test::RunUntil([&] { return !widget->HasPhysicalClosePending(); }));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return source_events.Count(BARC_TAB_CLOSE_CANCELLED) == 2; }));
   ASSERT_TRUE(source_alive && peek_alive);
-  for (const auto& page : {source_alive, peek_alive})
+  EXPECT_TRUE(barc::IsPeekPair(source_alive.get(), peek_alive.get()));
+  for (const auto& page : {source_alive, peek_alive}) {
+    EXPECT_EQ("keep", content::EvalJs(page->GetContents(), "draft.value"));
     ASSERT_TRUE(content::ExecJs(page->GetContents(), "onbeforeunload=null;"));
+  }
+  ASSERT_EQ(1, barc_tab_close(peer_id, peek_id));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !peek_alive; }));
+  ASSERT_TRUE(source_alive);
   ASSERT_EQ(1, barc_tab_close(source_id, source_tab));
-  ASSERT_TRUE(base::test::RunUntil([&] { return !source_alive && !peek_alive; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !source_alive; }));
   ASSERT_TRUE(other);
+  EXPECT_EQ(0u, other_events.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(0, content::EvalJs(other->GetContents(), "beforeCount"));
   ASSERT_TRUE(content::ExecJs(other->GetContents(), "onbeforeunload=null;"));
 }
@@ -8104,8 +7832,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, LogicalSourceCloseKeepsUnrelatedPeer
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* sidebar = Attach(source_id);
-  ASSERT_TRUE(sidebar);
+  ASSERT_TRUE(Admit(source_id));
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   auto* source_tab = source->GetTabStripModel()->GetActiveTab();
@@ -8113,14 +7840,19 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, LogicalSourceCloseKeepsUnrelatedPeer
   source_events.token = barc_tab_observe(source_id, source_tab->GetHandle().raw_value(),
                                         NavigationEvents::Receive, &source_events);
   const int32_t request = Request(source, embedded_test_server()->GetURL("/title2.html"), source_events);
-  const auto [peer_id, peek_id] = Create(source_events.token, request, peek_events);
-  auto* peer = SharedWindow(peer_id);
+  const auto [peek_client, peek_id] = Create(source_events.token, request, peek_events);
+  ASSERT_EQ(source_id, peek_client);
   auto* peek = tabs::TabHandle(peek_id).Get();
-  ASSERT_TRUE(peer);
   ASSERT_TRUE(peek);
   ASSERT_TRUE(content::WaitForLoadStop(peek->GetContents()));
   auto source_alive = source_tab->GetWeakPtr();
   auto peek_alive = peek->GetWeakPtr();
+  // A client of the same profile beside the source in the same window.
+  const int32_t peer_id = barc_window_new_peer_in_native_window(source_id, source_id);
+  ASSERT_GT(peer_id, 0);
+  auto* peer = SharedWindow(peer_id);
+  ASSERT_TRUE(peer);
+  ASSERT_EQ(bark::BarkWindowHost::ForBrowser(source), bark::BarkWindowHost::ForBrowser(peer));
   const int32_t other_source = barc_tab_create(source_id, "about:blank", 0);
   const int32_t other_peer = barc_tab_create(peer_id, "about:blank", 0);
   ASSERT_GT(other_source, 0);
@@ -8135,7 +7867,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, LogicalSourceCloseKeepsUnrelatedPeer
   ASSERT_EQ(peek->GetContents(), prompt->web_contents());
   prompt->view()->CancelAppModalDialog();
   ASSERT_TRUE(base::test::RunUntil([&] { return source_alive && peek_alive &&
-      !BrowserView::GetBrowserViewForBrowser(peer)->browser_widget()->HasPhysicalClosePending(); }));
+      !UnloadController::From(source)->is_attempting_to_close_browser(); }));
   EXPECT_TRUE(source_other_alive);
   EXPECT_TRUE(peer_other_alive);
   ASSERT_TRUE(content::ExecJs(peek->GetContents(), "onbeforeunload=null;"));
@@ -8151,8 +7883,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PromotionDuringCloseAdmissionKeepsEx
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* source_header = Attach(source_id);
-  ASSERT_TRUE(source_header);
+  ASSERT_TRUE(Admit(source_id));
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   const int32_t source_tab = barc_window_tab_at(source_id, 0);
@@ -8160,6 +7891,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PromotionDuringCloseAdmissionKeepsEx
   source_events.token = barc_tab_observe(source_id, source_tab, NavigationEvents::Receive, &source_events);
   const auto [peer_id, peek_id] = Create(source_events.token,
       Request(source, embedded_test_server()->GetURL("/title2.html"), source_events), peek_events);
+  ASSERT_EQ(source_id, peer_id);
   auto source_alive = tabs::TabHandle(source_tab).Get()->GetWeakPtr();
   auto peek_alive = tabs::TabHandle(peek_id).Get()->GetWeakPtr();
   ASSERT_TRUE(peek_alive && content::WaitForLoadStop(peek_alive->GetContents()));
@@ -8167,21 +7899,26 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PromotionDuringCloseAdmissionKeepsEx
   ASSERT_TRUE(content::ExecJs(peek_alive->GetContents(),
       "document.body.innerHTML='<input id=draft>';draft.value='live';window.liveMarker={};"));
   content::PrepContentsForBeforeUnloadTest(source_alive->GetContents());
-  auto* widget = BrowserView::GetBrowserViewForBrowser(source)->browser_widget();
   const auto starts = peek_events.Count(BARC_TAB_STARTED);
   ASSERT_EQ(1, barc_tab_close(source_id, source_tab));
   auto* prompt = ui_test_utils::WaitForAppModalDialog();
   ASSERT_EQ(source_alive->GetContents(), prompt->web_contents());
   auto prompt_alive = prompt->GetWeakPtr();
+  // In a Bark window the Peek is already in its source's client, where
+  // promotion admits it.
   ASSERT_EQ(1, barc_tab_transfer_with_admission(peer_id, peek_id, source_id,
       [](void*, int32_t, int32_t) -> int { return 1; }, nullptr));
   if (prompt_alive) prompt_alive->view()->CancelAppModalDialog();
-  ASSERT_TRUE(base::test::RunUntil([&] { return !widget->HasPhysicalClosePending(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !source_alive || source_events.Count(BARC_TAB_CLOSE_CANCELLED) == 1;
+  }));
   ASSERT_TRUE(source_alive && peek_alive);
   EXPECT_EQ(source, peek_alive->GetBrowserWindowInterface());
   EXPECT_FALSE(barc::IsPeekPair(source_alive.get(), peek_alive.get()));
-  // Clearing the role exposes the already-enabled consumer; no rebind/new
-  // observer or page reconstruction is required after promotion.
+  // The app shows the promoted page. Clearing the role exposes the
+  // already-enabled consumer; no rebind/new observer or page reconstruction is
+  // required after promotion.
+  ASSERT_EQ(1, barc_tab_select(source_id, peek_id));
   EXPECT_TRUE(barc::CanRequestPeek(peek_alive->GetContents()->GetPrimaryMainFrame()));
   EXPECT_EQ(starts, peek_events.Count(BARC_TAB_STARTED));
   EXPECT_EQ("live", content::EvalJs(peek_alive->GetContents(), "draft.value"));
@@ -8205,7 +7942,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekTransferConsentBrowserTest,
   const int32_t source_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
-  NSView* sidebar = Attach(source_id);
+  NSView* sidebar = Admit(source_id);
   ASSERT_TRUE(sidebar);
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("a.test", "/title1.html"));
@@ -8273,8 +8010,8 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PrivatePairYieldsToPhysicalCloseWith
   auto* source = SharedWindow(source_id);
   ASSERT_TRUE(source);
   ASSERT_TRUE(source->GetProfile()->IsOffTheRecord());
-  NSView* source_header = Attach(source_id);
-  ASSERT_TRUE(source_header);
+  NSView* root = Admit(source_id);
+  ASSERT_TRUE(root);
   ASSERT_EQ(1, barc_window_show(source_id));
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
   const int32_t source_tab = barc_window_tab_at(source_id, 0);
@@ -8282,6 +8019,7 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PrivatePairYieldsToPhysicalCloseWith
   source_events.token = barc_tab_observe(source_id, source_tab, NavigationEvents::Receive, &source_events);
   const auto [peer_id, peek_id] = Create(source_events.token,
       Request(source, embedded_test_server()->GetURL("/title2.html"), source_events), peek_events);
+  ASSERT_EQ(source_id, peer_id);
   auto source_alive = tabs::TabHandle(source_tab).Get()->GetWeakPtr();
   auto peek_alive = tabs::TabHandle(peek_id).Get()->GetWeakPtr();
   ASSERT_TRUE(peek_alive && content::WaitForLoadStop(peek_alive->GetContents()));
@@ -8293,14 +8031,13 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PrivatePairYieldsToPhysicalCloseWith
   EXPECT_EQ(0u, barc_window_profile_uuid(peer_id, peer_identity.data(), peer_identity.size()));
   NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
   NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-  const uint64_t card = barc_tab_present_peek(source_id, source_tab, peer_id, peek_id,
-      (__bridge void*)source_header, (__bridge void*)header, (__bridge void*)actions);
-  ASSERT_NE(0u, card);
+  EXPECT_EQ(0u, barc_tab_present_peek(source_id, source_tab, peer_id, peek_id,
+      (__bridge void*)root, (__bridge void*)header, (__bridge void*)actions));
   EXPECT_EQ(0u, barc_tab_present_peek(browser()->GetSessionID().id(),
       browser()->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value(), peer_id, peek_id,
-      (__bridge void*)source_header, (__bridge void*)header, (__bridge void*)actions));
-  ASSERT_EQ(1, barc_tab_hide_peek(source_id, source_tab, peer_id, peek_id, card,
-      (__bridge void*)header, (__bridge void*)actions));
+      (__bridge void*)root, (__bridge void*)header, (__bridge void*)actions));
+  EXPECT_FALSE(header.superview);
+  EXPECT_FALSE(actions.superview);
   for (const auto& page : {source_alive, peek_alive}) {
     ASSERT_TRUE(content::ExecJs(page->GetContents(), content::JsReplace(
         "window.beforeCount=0;onbeforeunload=()=>{"
@@ -8310,11 +8047,9 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PrivatePairYieldsToPhysicalCloseWith
   }
   content::DOMMessageQueue source_before(source_alive->GetContents());
   content::DOMMessageQueue peek_before(peek_alive->GetContents());
-  auto* widget = BrowserView::GetBrowserViewForBrowser(source)->browser_widget();
+  auto* widget = bark::BarkWindowHost::ForBrowser(source)->widget();
   ASSERT_EQ(1, barc_tab_close(source_id, source_tab));
-  ASSERT_TRUE(widget->HasPhysicalClosePending());
-  // This supersedes the exact-pair task before its posted preflight. The
-  // ordinary physical coordinator now owns both, not a second tab-close loop.
+  // The window's close supersedes the tab's: each page is asked once.
   widget->Close();
   auto* first = ui_test_utils::WaitForAppModalDialog();
   ASSERT_TRUE(source_alive && peek_alive);
@@ -8342,6 +8077,12 @@ IN_PROC_BROWSER_TEST_F(BarcPeekBrowserTest, PrivatePairYieldsToPhysicalCloseWith
 }
 
 class BarcAppSplitBrowserTest : public BarcPeekBrowserTest {
+ public:
+  void SetUp() override {
+    ui_controls::EnableUIControls();
+    BarcPeekBrowserTest::SetUp();
+  }
+
  protected:
   void SetUpOnMainThread() override {
     BarcPeekBrowserTest::SetUpOnMainThread();
@@ -8351,7 +8092,7 @@ class BarcAppSplitBrowserTest : public BarcPeekBrowserTest {
     const int32_t window = Open(profile, owner, BARC_PROFILE_BLANK);
     EXPECT_NE(0, window);
     if (!owner) {
-      sidebar_ = Attach(window);
+      sidebar_ = Admit(window);
       EXPECT_EQ(1, barc_window_show(window));
     }
     return window;
@@ -8382,45 +8123,64 @@ class BarcAppSplitBrowserTest : public BarcPeekBrowserTest {
               content::EvalJs(contents, "document.querySelector('#draft').value"));
     EXPECT_EQ(400, content::EvalJs(contents, "window.scrollY"));
   }
-  static ContentsContainerView* Container(int32_t tab) {
-    auto* page = tabs::TabHandle(tab).Get();
-    return BrowserView::GetBrowserViewForBrowser(page->GetBrowserWindowInterface())
-        ->GetContentsContainerViewFor(page->GetContents());
-  }
-  static MultiContentsView* Physical(int32_t tab) {
-    return views::AsViewClass<MultiContentsView>(Container(tab)->parent());
-  }
-  // A pane is only its page, and the panes and their dividers cover the content area.
-  void ExpectPanesFill(const BarcSplitLayout& layout) {
-    const auto tabs = base::span(layout.tabs).first(layout.count);
-    auto* physical = Physical(tabs.front());
-    ASSERT_TRUE(physical);
-    ASSERT_TRUE(physical->is_physical_presentation());
-    physical->GetWidget()->LayoutRootViewIfNecessary();
-    physical->DeprecatedLayoutImmediately();
-    const bool side_by_side = layout.orientation == 0;
-    for (int32_t tab : tabs) {
-      auto* container = Container(tab);
-      EXPECT_EQ(physical, container->parent());
-      EXPECT_TRUE(container->GetVisible());
-      EXPECT_TRUE(container->GetInsets().IsEmpty()) << container->GetInsets().ToString();
-      EXPECT_FALSE(container->mini_toolbar()->GetVisible());
-      EXPECT_EQ(container->GetLocalBounds(), container->contents_view()->bounds());
-      const gfx::Rect pane = container->bounds();
-      if (side_by_side) {
-        EXPECT_EQ(0, pane.y());
-        EXPECT_EQ(physical->height(), pane.height());
-      } else {
-        EXPECT_EQ(0, pane.x());
-        EXPECT_EQ(physical->width(), pane.width());
-      }
-      ExpectViewportHeight(tabs::TabHandle(tab).Get()->GetContents(), pane.height());
+  // Lays out the panes of `layout` in the window's root as the app shows a
+  // split: side by side or stacked at its dividers.
+  std::vector<NSView*> Lay(int32_t window, const BarcSplitLayout& layout) {
+    NSView* root = bark::test::HostRoot(SharedWindow(window));
+    std::vector<NSView*> pages;
+    for (uint32_t i = 0; i < layout.count; ++i) {
+      const int32_t tab = base::span(layout.tabs)[i];
+      auto* owner = tabs::TabHandle(tab).Get()->GetBrowserWindowInterface();
+      pages.push_back((__bridge NSView*)barc_tab_native_view(
+          owner->GetSessionID().id(), tab));
     }
-    const gfx::Rect first = Container(tabs.front())->bounds();
-    const gfx::Rect last = Container(tabs.back())->bounds();
-    EXPECT_EQ(0, side_by_side ? first.x() : first.y());
-    EXPECT_EQ(side_by_side ? physical->width() : physical->height(),
-              side_by_side ? last.right() : last.bottom());
+    for (NSView* mounted in [root.subviews copy]) {
+      if (!std::ranges::contains(pages, mounted)) {
+        [mounted removeFromSuperview];
+      }
+    }
+    const bool stacked = layout.orientation == 1;
+    const NSRect bounds = root.bounds;
+    const double extent = stacked ? NSHeight(bounds) : NSWidth(bounds);
+    std::vector<NSView*> views;
+    double start = 0;
+    for (uint32_t i = 0; i < layout.count; ++i) {
+      const double end = i + 1 < layout.count
+                             ? std::round(base::span(layout.dividers)[i] * extent)
+                             : extent;
+      NSView* page = pages[i];
+      EXPECT_NE(nil, page);
+      bark::test::PlacePage(
+          root, page,
+          stacked ? NSMakeRect(0, extent - end, NSWidth(bounds), end - start)
+                  : NSMakeRect(start, 0, end - start, NSHeight(bounds)));
+      views.push_back(page);
+      start = end;
+    }
+    return views;
+  }
+  // A pane is only its page, and the panes cover the content area.
+  void ExpectPanesFill(const BarcSplitLayout& layout,
+                       const std::vector<NSView*>& panes) {
+    ASSERT_EQ(layout.count, panes.size());
+    NSView* root = panes.front().superview;
+    ASSERT_NE(nil, root);
+    const bool stacked = layout.orientation == 1;
+    double covered = 0;
+    for (uint32_t i = 0; i < layout.count; ++i) {
+      NSView* pane = panes[i];
+      EXPECT_EQ(root, pane.superview);
+      auto* contents = tabs::TabHandle(base::span(layout.tabs)[i]).Get()->GetContents();
+      EXPECT_EQ(pane, contents->GetNativeView().GetNativeNSView());
+      covered += stacked ? NSHeight(pane.frame) : NSWidth(pane.frame);
+      const int width = NSWidth(pane.frame);
+      const int height = NSHeight(pane.frame);
+      EXPECT_TRUE(base::test::RunUntil([&] {
+        return std::abs(content::EvalJs(contents, "innerWidth").ExtractInt() - width) <= 1 &&
+               std::abs(content::EvalJs(contents, "innerHeight").ExtractInt() - height) <= 1;
+      })) << i;
+    }
+    EXPECT_DOUBLE_EQ(stacked ? NSHeight(root.bounds) : NSWidth(root.bounds), covered);
   }
   void ExpectVisible(int32_t tab) {
     auto* contents = tabs::TabHandle(tab).Get()->GetContents();
@@ -8441,30 +8201,6 @@ class BarcAppSplitBrowserTest : public BarcPeekBrowserTest {
           ' style="position:fixed;left:0;top:0;width:200px;height:60px;display:block">link</a>';
     )", embedded_test_server()->GetURL("/title2.html").spec())));
     content::WaitForHitTestData(contents->GetPrimaryMainFrame());
-  }
-  static void CollectLayers(ui::Layer* layer, std::vector<ui::Layer*>* all) {
-    all->push_back(layer);
-    for (ui::Layer* child : layer->children()) CollectLayers(child, all);
-  }
-  // Pages draw in the window's compositor below every NSView, so a dimming NSView
-  // would also dim the card's own page. The wash is a layer between the two.
-  void ExpectWashBetween(const std::vector<int32_t>& below, int32_t peek_tab, const gfx::Size& area) {
-    auto* page = Container(peek_tab)->contents_view()->layer();
-    ui::Layer* root = page;
-    while (root->parent()) root = root->parent();
-    std::vector<ui::Layer*> all;
-    CollectLayers(root, &all);
-    const auto wash = std::ranges::find_if(all, [](ui::Layer* layer) {
-      return layer->name() == "BarcPeekWash";
-    });
-    ASSERT_NE(all.end(), wash);
-    EXPECT_TRUE((*wash)->IsVisible());
-    EXPECT_EQ(area, (*wash)->size());
-    EXPECT_LT(wash - all.begin(), std::ranges::find(all, page) - all.begin());
-    for (int32_t tab : below) {
-      EXPECT_LT(std::ranges::find(all, Container(tab)->contents_view()->layer()) - all.begin(),
-                wash - all.begin());
-    }
   }
   int32_t RequestFromPane(content::WebContents* contents, const GURL& url, NavigationEvents& events) {
     EXPECT_EQ(1, barc_tab_enable_peek(events.token, 1));
@@ -8487,32 +8223,28 @@ class BarcAppSplitBrowserTest : public BarcPeekBrowserTest {
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, SameProfileSplitIsIndependentPositionedTabs) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work = OpenShown(kSharedWork);
-  std::array<int32_t, 4> tabs{barc_window_tab_at(work, 0)};
-  for (size_t i = 0; i < tabs.size(); ++i) {
-    if (i) tabs[i] = barc_tab_create(work, "about:blank", 0);
-    ASSERT_NE(0, tabs[i]);
-    MakeLive(work, tabs[i], static_cast<int>(i));
+  std::array<int32_t, 4> handles{barc_window_tab_at(work, 0)};
+  for (size_t i = 0; i < handles.size(); ++i) {
+    if (i) handles[i] = barc_tab_create(work, "about:blank", 0);
+    ASSERT_NE(0, handles[i]);
+    MakeLive(work, handles[i], static_cast<int>(i));
   }
-  ASSERT_EQ(1, barc_tab_select(work, tabs[1]));
-  const BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 0, {tabs[0], tabs[1], tabs[2], tabs[3]},
-                                {.25, .5, .75}, tabs[1]};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &actual));
-  EXPECT_EQ(1u, actual.kind);
-  EXPECT_EQ(0, actual.collection);
-  EXPECT_NE(0u, actual.generation);
-  EXPECT_EQ(tabs[1], actual.active_tab);
-  for (size_t i = 0; i < tabs.size(); ++i) {
+  ASSERT_EQ(1, barc_tab_select(work, handles[1]));
+  ExpectSplitRequestsRefused(work, {handles[0], handles[1], handles[2], handles[3]},
+                             handles[1]);
+  const BarcSplitLayout request{sizeof(BarcSplitLayout), 4, 0,
+                                {handles[0], handles[1], handles[2], handles[3]},
+                                {.25, .5, .75}, handles[1]};
+  const auto panes = Lay(work, request);
+  for (size_t i = 0; i < handles.size(); ++i) {
     SCOPED_TRACE(i);
-    EXPECT_FALSE(tabs::TabHandle(tabs[i]).Get()->IsSplit());
-    EXPECT_EQ(SharedWindow(work), tabs::TabHandle(tabs[i]).Get()->GetBrowserWindowInterface());
-    ExpectVisible(tabs[i]);
-    ExpectLive(tabs[i], static_cast<int>(i));
+    EXPECT_FALSE(tabs::TabHandle(handles[i]).Get()->IsSplit());
+    EXPECT_EQ(SharedWindow(work), tabs::TabHandle(handles[i]).Get()->GetBrowserWindowInterface());
+    ExpectVisible(handles[i]);
+    ExpectLive(handles[i], static_cast<int>(i));
   }
-  ExpectPanesFill(request);
-  ASSERT_EQ(1, barc_window_clear_split(work, 0, &actual));
-  EXPECT_EQ(0, barc_window_get_split(work, 0, &actual));
+  ExpectPanesFill(request, panes);
+  EXPECT_EQ(handles[1], SharedWindow(work)->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
   EXPECT_EQ(4u, barc_window_tab_count(work));
 }
 
@@ -8540,15 +8272,12 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PanesAreOnlyTheirPagesInEveryOri
       for (uint32_t orientation : {0u, 1u}) {
         SCOPED_TRACE(testing::Message() << count << "/" << orientation << "/"
                                         << (&members == &same ? "same" : "mixed"));
-        BarcSplitLayout request{sizeof(BarcSplitLayout), count, orientation, {members[0], members[1], members[2], members[3]},
-                                {count == 2 ? .5 : (count == 3 ? 1.0 / 3 : .25),
-                                 count == 3 ? 2.0 / 3 : .5, .75}, members[0]};
+        const BarcSplitLayout request{sizeof(BarcSplitLayout), count, orientation,
+                                      {members[0], members[1], members[2], members[3]},
+                                      {count == 2 ? .5 : (count == 3 ? 1.0 / 3 : .25),
+                                       count == 3 ? 2.0 / 3 : .5, .75}, members[0]};
         ASSERT_EQ(1, barc_tab_select(work, members[0]));
-        ASSERT_EQ(1, barc_window_set_split(work, &request));
-        ExpectPanesFill(request);
-        BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-        ASSERT_EQ(1, barc_window_get_split(work, 0, &actual));
-        ASSERT_EQ(1, barc_window_clear_split(work, 0, &actual));
+        ExpectPanesFill(request, Lay(work, request));
       }
     }
   }
@@ -8557,113 +8286,81 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PanesAreOnlyTheirPagesInEveryOri
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, OrientationAndDividerChangesKeepPanesInPlace) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work = OpenShown(kSharedWork);
-  std::array<int32_t, 3> tabs{barc_window_tab_at(work, 0)};
-  for (size_t i = 0; i < tabs.size(); ++i) {
-    if (i) tabs[i] = barc_tab_create(work, "about:blank", 0);
-    ASSERT_NE(0, tabs[i]);
-    MakeLive(work, tabs[i], static_cast<int>(i));
+  std::array<int32_t, 3> handles{barc_window_tab_at(work, 0)};
+  for (size_t i = 0; i < handles.size(); ++i) {
+    if (i) handles[i] = barc_tab_create(work, "about:blank", 0);
+    ASSERT_NE(0, handles[i]);
+    MakeLive(work, handles[i], static_cast<int>(i));
   }
-  ASSERT_EQ(1, barc_tab_select(work, tabs[0]));
-  BarcSplitLayout request{sizeof(BarcSplitLayout), 3, 0, {tabs[0], tabs[1], tabs[2]}, {.3, .6}, tabs[0]};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  for (int32_t tab : tabs) ExpectVisible(tab);
-  BarcSplitLayout before{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &before));
-  auto* physical = Physical(tabs[0]);
-  ASSERT_TRUE(physical);
+  ASSERT_EQ(1, barc_tab_select(work, handles[0]));
+  BarcSplitLayout request{sizeof(BarcSplitLayout), 3, 0, {handles[0], handles[1], handles[2]}, {.3, .6}, handles[0]};
+  ExpectPanesFill(request, Lay(work, request));
+  for (int32_t tab : handles) ExpectVisible(tab);
   std::vector<content::RenderWidgetHostView*> surfaces;
-  for (int32_t tab : tabs) {
+  for (int32_t tab : handles) {
     surfaces.push_back(tabs::TabHandle(tab).Get()->GetContents()->GetRenderWidgetHostView());
     ASSERT_TRUE(content::ExecJs(tabs::TabHandle(tab).Get()->GetContents(),
                                 "window.visibilityChanges = 0"));
   }
-  DiscoveryEvents events;
-  const auto token = barc_discovery_observe(DiscoveryEvents::Receive, &events);
-  ASSERT_NE(0u, token);
-  base::ScopedClosureRunner unsubscribe(base::BindOnce(barc_discovery_unobserve, token));
-
   request.orientation = 1;
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
+  ExpectPanesFill(request, Lay(work, request));
   request.dividers[0] = .2;
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &actual));
-  EXPECT_EQ(before.generation, actual.generation);
-  EXPECT_EQ(1u, actual.orientation);
-  EXPECT_DOUBLE_EQ(.2, base::span(actual.dividers)[0]);
-  EXPECT_EQ(physical, Physical(tabs[0]));
-  ExpectPanesFill(request);
-  const int stacked_first = Container(tabs[0])->height();
-  EXPECT_LT(stacked_first, Container(tabs[1])->height());
-
-  base::RunLoop().RunUntilIdle();
-  events.revisions.clear();
-  physical->OnResizeDivider(1, 40, true);
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(events.revisions.empty());
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &actual));
-  EXPECT_EQ(before.generation, actual.generation);
-  EXPECT_DOUBLE_EQ(.2, base::span(actual.dividers)[0]);
-  EXPECT_GT(base::span(actual.dividers)[1], .6);
-  physical->DeprecatedLayoutImmediately();
-  ExpectPanesFill(actual);
-
-  for (size_t i = 0; i < tabs.size(); ++i) {
+  const auto panes = Lay(work, request);
+  ExpectPanesFill(request, panes);
+  EXPECT_LT(NSHeight(panes[0].frame), NSHeight(panes[1].frame));
+  request.dividers[1] = .7;
+  ExpectPanesFill(request, Lay(work, request));
+  for (size_t i = 0; i < handles.size(); ++i) {
     SCOPED_TRACE(i);
-    auto* contents = tabs::TabHandle(tabs[i]).Get()->GetContents();
+    auto* contents = tabs::TabHandle(handles[i]).Get()->GetContents();
     EXPECT_EQ(surfaces[i], contents->GetRenderWidgetHostView());
     EXPECT_EQ(0, content::EvalJs(contents, "window.visibilityChanges"));
-    ExpectLive(tabs[i], static_cast<int>(i));
+    ExpectLive(handles[i], static_cast<int>(i));
   }
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, LeavingASameProfileSplitKeepsPanesAndCanReturn) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work = OpenShown(kSharedWork);
-  std::array<int32_t, 3> tabs{barc_window_tab_at(work, 0)};
-  for (size_t i = 0; i < tabs.size(); ++i) {
-    if (i) tabs[i] = barc_tab_create(work, "about:blank", 0);
-    ASSERT_NE(0, tabs[i]);
-    MakeLive(work, tabs[i], static_cast<int>(i));
+  std::array<int32_t, 3> handles{barc_window_tab_at(work, 0)};
+  for (size_t i = 0; i < handles.size(); ++i) {
+    if (i) handles[i] = barc_tab_create(work, "about:blank", 0);
+    ASSERT_NE(0, handles[i]);
+    MakeLive(work, handles[i], static_cast<int>(i));
   }
   const int32_t other = barc_tab_create(work, "about:blank", 0);
   ASSERT_NE(0, other);
-  ASSERT_EQ(1, barc_tab_select(work, tabs[0]));
-  const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, 1, {tabs[0], tabs[1], tabs[2]}, {.3, .6}, tabs[0]};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  BarcSplitLayout first{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &first));
+  ASSERT_EQ(1, barc_tab_select(work, handles[0]));
+  const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, 1, {handles[0], handles[1], handles[2]}, {.3, .6}, handles[0]};
+  ExpectPanesFill(request, Lay(work, request));
 
   ASSERT_EQ(1, barc_tab_select(work, other));
-  BarcSplitLayout absent{sizeof(BarcSplitLayout)};
-  EXPECT_EQ(0, barc_window_get_split(work, 0, &absent));
-  auto* owner = BrowserView::GetBrowserViewForBrowser(SharedWindow(work));
-  EXPECT_EQ(owner->multi_contents_view(), Container(other)->parent());
+  MountSelectedHostPage(SharedWindow(work));
   ExpectVisible(other);
-  EXPECT_EQ(owner->multi_contents_view()->bounds().height(),
-            owner->GetContentsContainerViewFor(tabs::TabHandle(other).Get()->GetContents())->height());
-  for (size_t i = 0; i < tabs.size(); ++i) ExpectLive(tabs[i], static_cast<int>(i));
+  NSView* root = bark::test::HostRoot(SharedWindow(work));
+  auto* other_contents = tabs::TabHandle(other).Get()->GetContents();
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(other_contents, "innerHeight").ExtractInt() ==
+           static_cast<int>(NSHeight(root.bounds));
+  }));
+  for (size_t i = 0; i < handles.size(); ++i) ExpectLive(handles[i], static_cast<int>(i));
 
-  ASSERT_EQ(1, barc_tab_select(work, tabs[0]));
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  BarcSplitLayout second{sizeof(BarcSplitLayout)};
-  ASSERT_EQ(1, barc_window_get_split(work, 0, &second));
-  EXPECT_NE(first.generation, second.generation);
-  ExpectPanesFill(request);
-  for (size_t i = 0; i < tabs.size(); ++i) {
-    ExpectVisible(tabs[i]);
-    ExpectLive(tabs[i], static_cast<int>(i));
+  ASSERT_EQ(1, barc_tab_select(work, handles[0]));
+  ExpectPanesFill(request, Lay(work, request));
+  for (size_t i = 0; i < handles.size(); ++i) {
+    ExpectVisible(handles[i]);
+    ExpectLive(handles[i], static_cast<int>(i));
   }
 
-  ASSERT_EQ(1, barc_tab_close(work, tabs[1]));
-  ASSERT_TRUE(base::test::RunUntil([&] { return !tabs::TabHandle(tabs[1]).Get(); }));
-  EXPECT_EQ(0, barc_window_get_split(work, 0, &absent));
-  ExpectLive(tabs[0], 0);
-  ExpectLive(tabs[2], 2);
-  const BarcSplitLayout remainder{sizeof(BarcSplitLayout), 2, 1, {tabs[0], tabs[2]}, {.5}, tabs[0]};
-  ASSERT_EQ(1, barc_tab_select(work, tabs[0]));
-  ASSERT_EQ(1, barc_window_set_split(work, &remainder));
-  ExpectPanesFill(remainder);
+  RetiredPageViews retired(bark::BarkWindowHost::ForBrowser(SharedWindow(work)));
+  ASSERT_EQ(1, barc_tab_close(work, handles[1]));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !tabs::TabHandle(handles[1]).Get(); }));
+  EXPECT_TRUE(std::ranges::contains(retired.tabs, handles[1]));
+  ExpectLive(handles[0], 0);
+  ExpectLive(handles[2], 2);
+  const BarcSplitLayout remainder{sizeof(BarcSplitLayout), 2, 1, {handles[0], handles[2]}, {.5}, handles[0]};
+  ASSERT_EQ(1, barc_tab_select(work, handles[0]));
+  ExpectPanesFill(remainder, Lay(work, remainder));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PrivateSessionSplitsButNeverWithARegularTab) {
@@ -8672,26 +8369,23 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PrivateSessionSplitsButNeverWith
   barc_private_session_open_window(SharedProfileCompleted, &opened);
   ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
   const int32_t private_id = opened.Get<1>();
-  sidebar_ = Attach(private_id);
+  sidebar_ = Admit(private_id);
   ASSERT_EQ(1, barc_window_show(private_id));
-  std::array<int32_t, 3> tabs{barc_window_tab_at(private_id, 0)};
-  for (size_t i = 0; i < tabs.size(); ++i) {
-    if (i) tabs[i] = barc_tab_create(private_id, "about:blank", 0);
-    ASSERT_NE(0, tabs[i]);
-    MakeLive(private_id, tabs[i], static_cast<int>(i));
+  std::array<int32_t, 3> handles{barc_window_tab_at(private_id, 0)};
+  for (size_t i = 0; i < handles.size(); ++i) {
+    if (i) handles[i] = barc_tab_create(private_id, "about:blank", 0);
+    ASSERT_NE(0, handles[i]);
+    MakeLive(private_id, handles[i], static_cast<int>(i));
   }
-  ASSERT_EQ(1, barc_tab_select(private_id, tabs[0]));
+  ASSERT_EQ(1, barc_tab_select(private_id, handles[0]));
   for (uint32_t orientation : {0u, 1u}) {
     SCOPED_TRACE(orientation);
-    const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, orientation, {tabs[0], tabs[1], tabs[2]}, {.3, .6}, tabs[0]};
-    ASSERT_EQ(1, barc_window_set_split(private_id, &request));
-    BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-    ASSERT_EQ(1, barc_window_get_split(private_id, 0, &actual));
-    EXPECT_EQ(1u, actual.kind);
-    ExpectPanesFill(request);
-    for (size_t i = 0; i < tabs.size(); ++i) {
-      ExpectVisible(tabs[i]);
-      ExpectLive(tabs[i], static_cast<int>(i));
+    const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, orientation, {handles[0], handles[1], handles[2]}, {.3, .6}, handles[0]};
+    ExpectSplitRequestsRefused(private_id, {handles[0], handles[1], handles[2]}, handles[0]);
+    ExpectPanesFill(request, Lay(private_id, request));
+    for (size_t i = 0; i < handles.size(); ++i) {
+      ExpectVisible(handles[i]);
+      ExpectLive(handles[i], static_cast<int>(i));
     }
   }
 }
@@ -8701,23 +8395,25 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PrivateTabNeverSplitsWithARegula
   barc_private_session_open_window(SharedProfileCompleted, &opened);
   ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
   const int32_t private_id = opened.Get<1>();
-  sidebar_ = Attach(private_id);
+  sidebar_ = Admit(private_id);
   ASSERT_EQ(1, barc_window_show(private_id));
-  const std::array<int32_t, 1> tabs{barc_window_tab_at(private_id, 0)};
-  BarcSplitLayout actual{sizeof(BarcSplitLayout)};
-  // A regular profile opened into the private window's native window must never
-  // share a split with it, whichever side asks.
-  const int32_t regular = Open(kSharedWork, private_id, BARC_PROFILE_BLANK);
+  const int32_t private_tab = barc_window_tab_at(private_id, 0);
+  // A regular profile never joins the private window, whichever side asks, so
+  // no window holds both a private and a regular page.
+  SharedProfileResult refused;
+  barc_profile_open_in_native_window(private_id, kSharedWork, BARC_PROFILE_BLANK,
+                                     SharedProfileCompleted, &refused);
+  EXPECT_EQ(BARC_PROFILE_UNAVAILABLE, refused.Get<0>());
+  const int32_t regular = OpenShown(kSharedWork);
   ASSERT_NE(0, regular);
-  const int32_t regular_tab = barc_window_tab_at(regular, 0);
-  ASSERT_EQ(1, barc_window_select(private_id));
-  ASSERT_EQ(1, barc_tab_select(private_id, tabs[0]));
-  const BarcSplitLayout from_private{sizeof(BarcSplitLayout), 2, 0, {tabs[0], regular_tab}, {.5}, tabs[0]};
-  EXPECT_EQ(0, barc_window_set_split(private_id, &from_private));
-  ASSERT_EQ(1, barc_window_select(regular));
-  const BarcSplitLayout from_regular{sizeof(BarcSplitLayout), 2, 0, {regular_tab, tabs[0]}, {.5}, regular_tab};
-  EXPECT_EQ(0, barc_window_set_split(regular, &from_regular));
-  EXPECT_EQ(0, barc_window_get_split(regular, 0, &actual));
+  EXPECT_EQ(0, barc_window_new_peer_in_native_window(private_id, regular));
+  EXPECT_EQ(0, barc_window_new_peer_in_native_window(regular, private_id));
+  EXPECT_NE(bark::BarkWindowHost::ForBrowser(SharedWindow(private_id)),
+            bark::BarkWindowHost::ForBrowser(SharedWindow(regular)));
+  ExpectSplitRequestsRefused(private_id, {private_tab, barc_window_tab_at(regular, 0)},
+                             private_tab);
+  ExpectSplitRequestsRefused(regular, {barc_window_tab_at(regular, 0), private_tab},
+                             barc_window_tab_at(regular, 0));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekCoversTheWholeSplitAndReturnsFocusToItsPane) {
@@ -8731,26 +8427,17 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekCoversTheWholeSplitAndReturn
   MakeLive(work, a, 0);
   MakeLive(personal, b, 1);
   MakeLive(work, c, 2);
-  ASSERT_EQ(1, barc_window_select(work));
-  ASSERT_EQ(1, barc_tab_select(work, a));
   for (uint32_t orientation : {0u, 1u}) {
     SCOPED_TRACE(orientation);
-    BarcSplitLayout request{sizeof(BarcSplitLayout), 3, orientation, {a, b, c}, {.3, .6}, a};
+    const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, orientation, {a, b, c}, {.3, .6}, a};
     ASSERT_EQ(1, barc_window_select(work));
     ASSERT_EQ(1, barc_tab_select(work, a));
-    ASSERT_EQ(1, barc_window_set_split(work, &request));
-    auto* physical = Physical(a);
-    physical->DeprecatedLayoutImmediately();
-    const std::array<gfx::Rect, 3> panes{Container(a)->bounds(), Container(b)->bounds(),
-                                         Container(c)->bounds()};
+    const auto panes = Lay(work, request);
+    std::vector<NSRect> frames;
+    for (NSView* pane : panes) frames.push_back(pane.frame);
     auto* source = SharedWindow(personal);
     auto* source_contents = tabs::TabHandle(b).Get()->GetContents();
-    auto* widget = BrowserView::GetBrowserViewForBrowser(source)->browser_widget();
-    widget->SelectBarcPresentedContents(source_contents);
-    ASSERT_EQ(source, widget->selected_browser_view()->browser());
-    BarcSplitLayout live{sizeof(BarcSplitLayout)};
-    ASSERT_EQ(1, barc_window_get_split(personal, 0, &live));
-
+    ASSERT_EQ(1, barc_window_select(personal));
     NavigationEvents source_events, peek_events;
     source_events.token = barc_tab_observe(personal, b, NavigationEvents::Receive, &source_events);
     const int32_t requested = Request(source,
@@ -8761,20 +8448,24 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekCoversTheWholeSplitAndReturn
     ASSERT_TRUE(peek);
     ASSERT_TRUE(content::WaitForLoadStop(peek->GetContents()));
     EXPECT_EQ(source->GetProfile(), peek->GetContents()->GetBrowserContext());
+    // The card and its wash are the app's; the engine's card call is refused.
     NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
     NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-    ASSERT_EQ(1, barc_window_attach_native_shell(personal, (__bridge void*)sidebar_));
-    const uint64_t card = barc_tab_present_peek(personal, b, peer, peek_id,
-        (__bridge void*)sidebar_, (__bridge void*)header, (__bridge void*)actions);
-    ASSERT_NE(0u, card);
-    EXPECT_TRUE(widget->IsBarcPeekVisible(peek));
-    ExpectWashBetween({a, b, c}, peek_id, physical->size());
-    physical->DeprecatedLayoutImmediately();
+    EXPECT_EQ(0u, barc_tab_present_peek(personal, b, peer, peek_id,
+        (__bridge void*)sidebar_, (__bridge void*)header, (__bridge void*)actions));
+    NSView* root = panes.front().superview;
+    NSView* card = (__bridge NSView*)barc_tab_native_view(peer, peek_id);
+    ASSERT_NE(nil, card);
+    card.frame = root.bounds;
+    [root addSubview:card positioned:NSWindowAbove relativeTo:nil];
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return peek->GetContents()->GetVisibility() == content::Visibility::VISIBLE;
+    }));
     for (size_t i = 0; i < panes.size(); ++i) {
       const int32_t tab = base::span(request.tabs)[i];
       SCOPED_TRACE(i);
-      EXPECT_EQ(physical, Container(tab)->parent());
-      EXPECT_EQ(panes[i], Container(tab)->bounds());
+      EXPECT_EQ(root, panes[i].superview);
+      EXPECT_TRUE(NSEqualRects(frames[i], panes[i].frame));
       ExpectVisible(tab);
       ExpectLive(tab, static_cast<int>(i));
     }
@@ -8782,22 +8473,16 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekCoversTheWholeSplitAndReturn
     ASSERT_TRUE(base::test::RunUntil([&] {
       return peek->GetContents()->GetRenderWidgetHostView()->HasFocus();
     }));
-    ASSERT_FALSE(source_contents->GetRenderWidgetHostView()->HasFocus());
-    ASSERT_EQ(1, barc_tab_hide_peek(personal, b, peer, peek_id, card,
-        (__bridge void*)header, (__bridge void*)actions));
-    EXPECT_EQ(source, widget->selected_browser_view()->browser());
+    [card removeFromSuperview];
+    source_contents->Focus();
     EXPECT_TRUE(base::test::RunUntil([&] {
       return source_contents->GetRenderWidgetHostView()->HasFocus();
     }));
-    BarcSplitLayout after{sizeof(BarcSplitLayout)};
-    ASSERT_EQ(1, barc_window_get_split(personal, 0, &after));
-    EXPECT_EQ(live.generation, after.generation);
-    EXPECT_EQ(b, after.active_tab);
+    EXPECT_EQ(source, bark::BarkWindowHost::ForBrowser(source)->selected()->browser());
+    EXPECT_EQ(b, source->GetTabStripModel()->GetActiveTab()->GetHandle().raw_value());
     ASSERT_EQ(1, barc_tab_close(peer, peek_id));
     ASSERT_TRUE(base::test::RunUntil([&] { return !tabs::TabHandle(peek_id).Get(); }));
     barc_tab_unobserve(source_events.token);
-    ASSERT_EQ(1, barc_window_get_split(personal, 0, &after));
-    ASSERT_EQ(1, barc_window_clear_split(personal, 0, &after));
   }
 }
 
@@ -8893,6 +8578,7 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, ShiftAndOptionClickRequestPeekIn
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PresentedSplitFollowsTheContentAreaWhenChromeChanges) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
+  NSView* root = Admit(work);
   ASSERT_EQ(1, barc_window_show(work));
   const int32_t a = barc_window_tab_at(work, 0);
   const int32_t b = barc_tab_create(work, "about:blank", 0);
@@ -8900,37 +8586,47 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PresentedSplitFollowsTheContentA
   MakeLive(work, a, 0);
   MakeLive(work, b, 1);
   ASSERT_EQ(1, barc_tab_select(work, a));
-  // Startup can mount a saved split before the sidebar and header attach.
   const BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 1, {a, b}, {.5}, a};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  auto* view = BrowserView::GetBrowserViewForBrowser(SharedWindow(work));
-  auto* widget = view->browser_widget();
-  auto* logical = view->multi_contents_view();
-  auto expect_following = [&] {
-    widget->LayoutRootViewIfNecessary();
-    EXPECT_EQ(views::View::ConvertRectToTarget(logical, widget->non_client_view(),
-                                               logical->GetLocalBounds()),
-              Physical(a)->bounds());
-    ExpectPanesFill(request);
+  ExpectSplitRequestsRefused(work, {a, b}, a);
+  // The app lays out the split in the page area its sidebar and header leave.
+  auto lay_in = [&](NSRect area) {
+    std::vector<NSView*> panes;
+    for (int i = 0; i < 2; ++i) {
+      const int32_t tab = base::span(request.tabs)[i];
+      NSView* page = (__bridge NSView*)barc_tab_native_view(work, tab);
+      bark::test::PlacePage(root, page,
+                            NSMakeRect(NSMinX(area), NSMinY(area) + NSHeight(area) / 2 * (1 - i),
+                                       NSWidth(area), NSHeight(area) / 2));
+      panes.push_back(page);
+    }
+    for (int i = 0; i < 2; ++i) {
+      auto* contents = tabs::TabHandle(base::span(request.tabs)[i]).Get()->GetContents();
+      const int width = NSWidth(panes[i].frame);
+      const int height = NSHeight(panes[i].frame);
+      EXPECT_TRUE(base::test::RunUntil([&] {
+        return std::abs(content::EvalJs(contents, "innerWidth").ExtractInt() - width) <= 1 &&
+               std::abs(content::EvalJs(contents, "innerHeight").ExtractInt() - height) <= 1;
+      })) << i;
+    }
   };
-  expect_following();
-  const int full_width = Physical(a)->width();
-  sidebar_ = Attach(work);
-  expect_following();
-  EXPECT_LT(Physical(a)->width(), full_width);
+  lay_in(root.bounds);
   NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(work, (__bridge void*)sidebar_, nullptr,
+  EXPECT_EQ(0, barc_window_attach_native_shell(work, (__bridge void*)page_bar));
+  EXPECT_EQ(0, barc_window_set_native_header(work, (__bridge void*)root, nullptr,
                                              (__bridge void*)page_bar, 40));
-  expect_following();
-  EXPECT_EQ(40, Physical(a)->y());
+  lay_in(NSMakeRect(240, 0, NSWidth(root.bounds) - 240, NSHeight(root.bounds)));
+  lay_in(NSMakeRect(240, 0, NSWidth(root.bounds) - 240, NSHeight(root.bounds) - 40));
+  ExpectLive(a, 0);
+  ExpectLive(b, 1);
 }
 
-IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, SinglePagePeekSitsAboveItsWash) {
+IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, SinglePagePeekSitsAboveItsSource) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work = OpenShown(kSharedWork);
   auto* source = SharedWindow(work);
   const int32_t tab = barc_window_tab_at(work, 0);
   Navigate(source, embedded_test_server()->GetURL("/title1.html"));
+  MountSelectedHostPage(source);
   NavigationEvents source_events, peek_events;
   source_events.token = barc_tab_observe(work, tab, NavigationEvents::Receive, &source_events);
   const auto [peer, peek_id] = Create(source_events.token,
@@ -8940,10 +8636,20 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, SinglePagePeekSitsAboveItsWash) 
   ASSERT_TRUE(content::WaitForLoadStop(peek->GetContents()));
   NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
   NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-  ASSERT_NE(0u, barc_tab_present_peek(work, tab, peer, peek_id, (__bridge void*)sidebar_,
+  EXPECT_EQ(0u, barc_tab_present_peek(work, tab, peer, peek_id, (__bridge void*)sidebar_,
                                       (__bridge void*)header, (__bridge void*)actions));
-  auto* view = BrowserView::GetBrowserViewForBrowser(source);
-  ExpectWashBetween({tab}, peek_id, view->multi_contents_view()->size());
+  NSView* root = bark::test::HostRoot(source);
+  NSView* page = (__bridge NSView*)barc_tab_native_view(work, tab);
+  NSView* card = (__bridge NSView*)barc_tab_native_view(peer, peek_id);
+  card.frame = NSInsetRect(root.bounds, 40, 40);
+  [root addSubview:card positioned:NSWindowAbove relativeTo:page];
+  EXPECT_LT([root.subviews indexOfObject:page], [root.subviews indexOfObject:card]);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return peek->GetContents()->GetVisibility() == content::Visibility::VISIBLE &&
+           tabs::TabHandle(tab).Get()->GetContents()->GetVisibility() ==
+               content::Visibility::VISIBLE;
+  }));
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(source)->widget());
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekFromAnInactivePaneSelectsThatPaneFirst) {
@@ -8957,48 +8663,44 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, PeekFromAnInactivePaneSelectsTha
   MakeLive(work, a, 0);
   MakeLive(personal, other_profile, 1);
   MakeLive(work, same_profile, 2);
-  ASSERT_EQ(1, barc_window_select(work));
-  ASSERT_EQ(1, barc_tab_select(work, a));
   const BarcSplitLayout request{sizeof(BarcSplitLayout), 3, 0, {a, other_profile, same_profile}, {.3, .6}, a};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  auto* widget = BrowserView::GetBrowserViewForBrowser(SharedWindow(work))->browser_widget();
-  widget->Activate();
-  ASSERT_TRUE(base::test::RunUntil([&] { return widget->IsActive(); }));
+  auto* host = bark::BarkWindowHost::ForBrowser(SharedWindow(work));
   for (const auto [owner, pane] : {std::pair{work, same_profile}, std::pair{personal, other_profile}}) {
     SCOPED_TRACE(pane);
     ASSERT_EQ(1, barc_window_select(work));
-    ASSERT_EQ(1, barc_window_attach_native_shell(work, (__bridge void*)sidebar_));
     ASSERT_EQ(1, barc_tab_select(work, a));
-    ASSERT_EQ(1, barc_window_set_split(work, &request));
+    const auto panes = Lay(work, request);
+    // A person's click in the pane comes before its context menu.
+    NSWindow* window = panes.front().window;
+    [NSApp activateIgnoringOtherApps:YES];
+    bark::BarkBrowserWindow::FromBrowser(SharedWindow(work))->Activate();
+    ASSERT_TRUE(base::test::RunUntil([&] { return window.isKeyWindow; }));
+    ASSERT_TRUE(bark::test::ClickInView(
+        (__bridge NSView*)barc_tab_native_view(owner, pane)));
     ASSERT_TRUE(base::test::RunUntil([&] {
-      return tabs::TabHandle(a).Get()->GetContents()->GetRenderWidgetHostView()->HasFocus();
+      return host->selected()->browser() == SharedWindow(owner) &&
+             tabs::TabHandle(pane).Get()->IsActivated();
     }));
     NavigationEvents events, peek_events;
     events.token = barc_tab_observe(owner, pane, NavigationEvents::Receive, &events);
     const int32_t requested = RequestFromPane(tabs::TabHandle(pane).Get()->GetContents(),
         embedded_test_server()->GetURL("/title2.html"), events);
     ASSERT_GT(requested, 0);
-    EXPECT_EQ(SharedWindow(owner), widget->selected_browser_view()->browser());
+    EXPECT_EQ(SharedWindow(owner), host->selected()->browser());
     EXPECT_TRUE(tabs::TabHandle(pane).Get()->IsActivated());
     const auto [peer, peek_id] = Create(events.token, requested, peek_events);
     ASSERT_NE(0, peek_id);
+    EXPECT_EQ(owner, peer);
     EXPECT_EQ(SharedWindow(owner)->GetProfile(),
               tabs::TabHandle(peek_id).Get()->GetContents()->GetBrowserContext());
     ASSERT_TRUE(content::WaitForLoadStop(tabs::TabHandle(peek_id).Get()->GetContents()));
-    ASSERT_EQ(1, barc_window_attach_native_shell(owner, (__bridge void*)sidebar_));
-    NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
-    NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-    const uint64_t card = barc_tab_present_peek(owner, pane, peer, peek_id, (__bridge void*)sidebar_,
-                                                (__bridge void*)header, (__bridge void*)actions);
-    ASSERT_NE(0u, card);
-    tabs::TabHandle(peek_id).Get()->GetContents()->Focus();
-    ASSERT_EQ(1, barc_tab_hide_peek(owner, pane, peer, peek_id, card, (__bridge void*)header,
-                                    (__bridge void*)actions));
-    auto* pane_contents = tabs::TabHandle(pane).Get()->GetContents();
-    EXPECT_TRUE(base::test::RunUntil([&] { return pane_contents->GetRenderWidgetHostView()->HasFocus(); }));
+    NSView* root = panes.front().superview;
+    for (NSView* placed : panes) EXPECT_EQ(root, placed.superview);
     barc_tab_unobserve(events.token);
     ASSERT_EQ(1, barc_tab_close(peer, peek_id));
     ASSERT_TRUE(base::test::RunUntil([&, peek_id = peek_id] { return !tabs::TabHandle(peek_id).Get(); }));
+    EXPECT_EQ(SharedWindow(owner), host->selected()->browser());
+    EXPECT_TRUE(tabs::TabHandle(pane).Get()->IsActivated());
   }
 }
 
@@ -9013,24 +8715,26 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, SwitchingPaneOwnerNeverMovesTheP
   ASSERT_EQ(1, barc_window_select(work));
   ASSERT_EQ(1, barc_tab_select(work, a));
   NSView* page_bar = [[NSView alloc] init];
-  ASSERT_EQ(1, barc_window_set_native_header(work, (__bridge void*)sidebar_, nullptr,
+  EXPECT_EQ(0, barc_window_set_native_header(work, (__bridge void*)sidebar_, nullptr,
                                              (__bridge void*)page_bar, 40));
   const BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 1, {a, b}, {.5}, a};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  auto* widget = BrowserView::GetBrowserViewForBrowser(SharedWindow(work))->browser_widget();
-  widget->LayoutRootViewIfNecessary();
-  const gfx::Rect before = Physical(a)->bounds();
-  ASSERT_EQ(240, before.x());
-  ASSERT_EQ(40, before.y());
-  // The app moves the sidebar and header to the newly selected client afterwards.
-  widget->SelectBarcPresentedContents(tabs::TabHandle(b).Get()->GetContents());
-  ASSERT_EQ(SharedWindow(personal), widget->selected_browser_view()->browser());
-  widget->LayoutRootViewIfNecessary();
-  EXPECT_EQ(before, Physical(a)->bounds());
-  ASSERT_EQ(1, barc_window_detach_native_shell_if_owned(work, (__bridge void*)sidebar_));
-  ASSERT_EQ(1, barc_window_attach_native_shell(personal, (__bridge void*)sidebar_));
-  widget->LayoutRootViewIfNecessary();
-  EXPECT_EQ(before, Physical(a)->bounds());
+  const auto panes = Lay(work, request);
+  std::vector<NSRect> before;
+  for (NSView* pane : panes) before.push_back(pane.frame);
+  ASSERT_EQ(1, barc_window_select(personal));
+  ASSERT_EQ(SharedWindow(personal),
+            bark::BarkWindowHost::ForBrowser(SharedWindow(work))->selected()->browser());
+  for (size_t i = 0; i < panes.size(); ++i) {
+    EXPECT_EQ(sidebar_, panes[i].superview);
+    EXPECT_TRUE(NSEqualRects(before[i], panes[i].frame));
+  }
+  ASSERT_EQ(1, barc_window_select(work));
+  for (size_t i = 0; i < panes.size(); ++i) {
+    EXPECT_EQ(sidebar_, panes[i].superview);
+    EXPECT_TRUE(NSEqualRects(before[i], panes[i].frame));
+  }
+  ExpectLive(a, 0);
+  ExpectLive(b, 1);
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, LinkHoverBubbleDoesNotBlockPaneSelectionOrPeek) {
@@ -9039,31 +8743,28 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, LinkHoverBubbleDoesNotBlockPaneS
   const int32_t personal = OpenShown(kSharedPersonal, work);
   const int32_t a = barc_window_tab_at(work, 0);
   const int32_t b = barc_window_tab_at(personal, 0);
-  MakeLive(work, a, 0);
-  MakeLive(personal, b, 1);
+  LoadLinkPage(SharedWindow(work));
+  LoadLinkPage(SharedWindow(personal));
   ASSERT_EQ(1, barc_window_select(work));
   ASSERT_EQ(1, barc_tab_select(work, a));
   const BarcSplitLayout request{sizeof(BarcSplitLayout), 2, 0, {a, b}, {.5}, a};
-  ASSERT_EQ(1, barc_window_set_split(work, &request));
-  auto* widget = Container(a)->GetWidget();
+  Lay(work, request);
+  auto* widget = bark::BarkWindowHost::ForBrowser(SharedWindow(work))->widget();
+  // Bark windows draw no status bubble: the app shows the hovered link.
   auto hover = [&](int32_t tab) {
-    // A status bubble drops a URL set before its pane's first layout sizes it.
-    widget->LayoutRootViewIfNecessary();
-    Container(tab)->contents_view()->GetStatusBubble()->SetURL(
-        embedded_test_server()->GetURL("/hovered-link"));
-    return base::test::RunUntil([&] {
-      for (views::Widget* child : views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
-        if (child->GetName() == "StatusBubble" && child->IsVisible()) return true;
-      }
-      return false;
-    });
+    content::SimulateMouseEvent(tabs::TabHandle(tab).Get()->GetContents(),
+                                blink::WebInputEvent::Type::kMouseMove,
+                                gfx::Point(30, 20));
+    content::RunAllTasksUntilIdle();
+    for (views::Widget* child : views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
+      EXPECT_FALSE(child->GetName() == "StatusBubble" && child->IsVisible());
+    }
   };
-  ASSERT_TRUE(hover(a));
-  auto* browser_widget = BrowserView::GetBrowserViewForBrowser(SharedWindow(work))->browser_widget();
-  browser_widget->SelectBarcPresentedContents(tabs::TabHandle(b).Get()->GetContents());
-  EXPECT_EQ(SharedWindow(personal), browser_widget->selected_browser_view()->browser());
-
-  ASSERT_TRUE(hover(b));
+  hover(a);
+  ASSERT_EQ(1, barc_window_select(personal));
+  EXPECT_EQ(SharedWindow(personal),
+            bark::BarkWindowHost::ForBrowser(SharedWindow(work))->selected()->browser());
+  hover(b);
   NavigationEvents source_events, peek_events;
   source_events.token = barc_tab_observe(personal, b, NavigationEvents::Receive, &source_events);
   const int32_t requested = Request(SharedWindow(personal),
@@ -9072,11 +8773,6 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, LinkHoverBubbleDoesNotBlockPaneS
   const auto [peer, peek_id] = Create(source_events.token, requested, peek_events);
   ASSERT_NE(0, peek_id);
   ASSERT_TRUE(content::WaitForLoadStop(tabs::TabHandle(peek_id).Get()->GetContents()));
-  ASSERT_EQ(1, barc_window_attach_native_shell(personal, (__bridge void*)sidebar_));
-  NSView* header = [[NSView alloc] initWithFrame:NSZeroRect];
-  NSView* actions = [[NSView alloc] initWithFrame:NSZeroRect];
-  EXPECT_NE(0u, barc_tab_present_peek(personal, b, peer, peek_id, (__bridge void*)sidebar_,
-                                      (__bridge void*)header, (__bridge void*)actions));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, StockSplitEntryPointsAreGoneFromNativeWindows) {
@@ -9106,17 +8802,15 @@ IN_PROC_BROWSER_TEST_F(BarcAppSplitBrowserTest, StockSplitEntryPointsAreGoneFrom
 
   // Dragging a link or a tab onto the page edge is Chromium's drop-to-split.
   ASSERT_EQ(1, barc_tab_select(work, tab));
-  auto* view = BrowserView::GetBrowserViewForBrowser(owner);
-  EXPECT_FALSE(view->multi_contents_view()->IsDragAndDropEnabled());
-  const gfx::Rect page = view->GetActiveContentsContainerView()->GetLocalBounds();
-  const gfx::Point edge(page.right() - 4, page.CenterPoint().y());
-  gfx::Point edge_in_screen = edge;
-  views::View::ConvertPointToScreen(view->GetActiveContentsContainerView(), &edge_in_screen);
-  EXPECT_EQ(nullptr, view->GetTabDragTarget(edge_in_screen));
+  MountSelectedHostPage(owner);
+  ExpectNoStockChrome(bark::BarkWindowHost::ForBrowser(owner)->widget());
+  auto* window = bark::BarkBrowserWindow::FromBrowser(owner);
+  const gfx::Rect page = window->GetPageBoundsInScreen();
+  const gfx::Point edge(page.width() - 4, page.height() / 2);
   content::DropData link;
   link.url_infos.push_back({embedded_test_server()->GetURL("/title3.html"), u"link"});
-  view->PreHandleDragUpdate(link, gfx::PointF(edge));
-  view->HandleDragEnded();
+  window->PreHandleDragUpdate(link, gfx::PointF(edge));
+  window->HandleDragEnded();
   base::RunLoop().RunUntilIdle();
   for (int i = 0; i < owner->GetTabStripModel()->count(); ++i) {
     EXPECT_FALSE(owner->GetTabStripModel()->GetTabAtIndex(i)->IsSplit());
@@ -9161,6 +8855,7 @@ IN_PROC_BROWSER_TEST_F(BarcBackForwardCacheBrowserTest,
   auto* other = personal->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(content::ExecJs(other, "window.otherState='personal';draft.value='personal draft';"));
   ASSERT_EQ(1, barc_window_select(work_id));
+  MountSelectedHostPage(work);
   const GURL first = embedded_test_server()->GetURL("/barc-cache-a");
   Navigate(work, first);
   auto* page = work->GetTabStripModel()->GetActiveWebContents();
@@ -9180,7 +8875,9 @@ IN_PROC_BROWSER_TEST_F(BarcBackForwardCacheBrowserTest,
     history.emplace_back(entry->GetUniqueID(), entry->GetURL());
   }
   ASSERT_EQ(1, barc_window_select(personal_id));
-  ASSERT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  MountSelectedHostPage(personal);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
   EXPECT_EQ(0, barc_tab_execute_command(personal_id, tab, BARC_PAGE_CLEAR_BACK_FORWARD_CACHE));
   EXPECT_EQ(0, barc_tab_execute_command(-1, tab, BARC_PAGE_CLEAR_BACK_FORWARD_CACHE));
   EXPECT_EQ(0, barc_tab_execute_command(work_id, -1, BARC_PAGE_CLEAR_BACK_FORWARD_CACHE));
@@ -9250,7 +8947,7 @@ IN_PROC_BROWSER_TEST_F(BarcBackForwardCacheBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     auto* owner = SharedWindow(peer_id);
     return owner && !UnloadController::From(owner)->is_attempting_to_close_browser() &&
-        !BrowserView::GetBrowserViewForBrowser(owner)->browser_widget()->HasPhysicalClosePending();
+        !bark::BarkWindowHost::ForBrowser(owner)->HasPhysicalClosePending();
   }));
   EXPECT_EQ(1, barc_tab_execute_command(peer_id, tab, BARC_PAGE_CLEAR_BACK_FORWARD_CACHE));
   EXPECT_EQ(document.AsRenderFrameHostIfValid(), contents->GetPrimaryMainFrame());
@@ -9317,6 +9014,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto* owner = SharedWindow(id);
   const auto url = embedded_test_server()->GetURL("/title1.html");
   Navigate(owner, url);
+  MountSelectedHostPage(owner);
   auto* contents = owner->GetTabStripModel()->GetActiveWebContents();
   const int32_t tab = barc_window_tab_at(id, 0);
   ASSERT_TRUE(content::ExecJs(contents, "document.documentElement.style.cursor='help';window.savedDraft='retained';"));
@@ -9342,14 +9040,17 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   start(2);
   const int32_t peer_id = Open(kSharedWork, id, BARC_PROFILE_BLANK);
   ASSERT_EQ(1, barc_window_select(peer_id));
+  MountSelectedHostPage(SharedWindow(peer_id));
   ASSERT_TRUE(base::test::RunUntil([&] { return events.picks.size() == 2; }));
   ASSERT_EQ(1, barc_window_select(id));
+  MountSelectedHostPage(owner);
   EXPECT_EQ("help", content::EvalJs(contents, "document.documentElement.style.cursor"));
   start(3);
   ASSERT_EQ(1, barc_tab_transfer(id, tab, peer_id));
   ASSERT_TRUE(base::test::RunUntil([&] { return events.picks.size() == 3; }));
   EXPECT_TRUE(events.picks.back().second.empty());
   ASSERT_EQ(1, barc_window_select(peer_id));
+  MountSelectedHostPage(SharedWindow(peer_id));
   start(4);
   barc_tab_unobserve(events.token);
   ASSERT_TRUE(base::test::RunUntil([&] { return events.picks.size() == 4; }));
@@ -9374,9 +9075,10 @@ IN_PROC_BROWSER_TEST_F(BarcDiscoveryBrowserTest,
   ASSERT_TRUE(content::ExecJs(contents, "document.documentElement.style.cursor='help';window.pickerDraft='live';"));
   const int32_t second = barc_tab_create(id, "about:blank", 0);
   ASSERT_GT(second, 0);
-  BarcSplitLayout layout{sizeof(BarcSplitLayout), 2, 0, {first, second}, {0.5}, first};
   ASSERT_EQ(1, barc_tab_select(id, first));
-  ASSERT_EQ(1, barc_window_set_split(id, &layout));
+  Admit(id);
+  ASSERT_EQ(1, barc_window_show(id));
+  PlacePanes(owner, {{id, first}, {id, second}});
   NavigationEvents events;
   events.token = barc_tab_observe(id, first, NavigationEvents::Receive, &events);
   ASSERT_EQ(1, barc_tab_start_boost_picker(events.token, 1, NavigationEvents::ReceivePicker));
@@ -9407,6 +9109,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   Navigate(work, url);
+  MountSelectedHostPage(work);
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(content::ExecJs(contents, R"(
     window.onlyInPage=42; window.bootstrap=1;
@@ -9417,6 +9120,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   auto* personal = SharedWindow(personal_id);
   Navigate(personal, url);
   ASSERT_EQ(1, barc_window_select(personal_id));
+  MountSelectedHostPage(personal);
   NavigationEvents events;
   events.token = barc_tab_observe(work_id, barc_window_tab_at(work_id, 0),
                                  NavigationEvents::Receive, &events);
@@ -9457,7 +9161,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(BARC_SCRIPT_VALUE, reply.result);
   EXPECT_EQ("edited:1", reply.text);
   EXPECT_EQ("edited", content::EvalJs(contents, "draft.value"));
-  EXPECT_TRUE(BrowserView::GetBrowserViewForBrowser(personal)->IsSelectedForNativeWindow());
+  EXPECT_TRUE(personal->IsSelectedForNativeWindow());
   EXPECT_NE(content::Visibility::VISIBLE, contents->GetVisibility());
   EXPECT_TRUE(content::ExecJs(contents, "delete Array.prototype[0]"));
 }
@@ -9468,6 +9172,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
+  MountSelectedHostPage(work);
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   NavigationEvents events;
   events.token = barc_tab_observe(work_id, barc_window_tab_at(work_id, 0),
@@ -9485,7 +9190,10 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   }
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   ASSERT_EQ(1, barc_window_select(personal_id));
-  ASSERT_NE(content::Visibility::VISIBLE, contents->GetVisibility());
+  MountSelectedHostPage(SharedWindow(personal_id));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return contents->GetVisibility() != content::Visibility::VISIBLE;
+  }));
   content::DOMMessageQueue lifecycle(contents);
   ASSERT_TRUE(content::ExecJs(contents, R"(
     document.addEventListener('freeze',()=>domAutomationController.send('nook-script-frozen'));
@@ -9542,6 +9250,11 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       "({toJSON(){location.href=" + content::JsReplace("$1", second) + ";return 'old'}})"}) {
     Navigate(work, first);
     content::TestNavigationObserver navigated(contents);
+    // A `then` getter runs twice, so the page starts the same navigation twice.
+    // Chromium drops the first as a duplicate and can report the load stopped
+    // before the second one starts.
+    navigated.set_wait_event(
+        content::TestNavigationObserver::WaitEvent::kNavigationFinished);
     ++request;
     ASSERT_EQ(1, barc_tab_evaluate_script(events.token, request, 0, 0,
         source.c_str(), NavigationEvents::ReceiveScript));
@@ -9602,13 +9315,17 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
   Navigate(work, embedded_test_server()->GetURL("/title1.html"));
+  MountSelectedHostPage(work);
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   NavigationEvents events;
   events.token = barc_tab_observe(work_id, barc_window_tab_at(work_id, 0),
                                  NavigationEvents::Receive, &events);
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   ASSERT_EQ(1, barc_window_select(personal_id));
-  ASSERT_NE(content::Visibility::VISIBLE, contents->GetVisibility());
+  MountSelectedHostPage(SharedWindow(personal_id));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return contents->GetVisibility() != content::Visibility::VISIBLE;
+  }));
   content::DOMMessageQueue lifecycle(contents);
   ASSERT_TRUE(content::ExecJs(contents, R"(
     document.addEventListener('freeze',()=>domAutomationController.send('nook-script-frozen'));
@@ -12042,11 +11759,12 @@ IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest, VaultOwnedPickerNeedsRestoredNativeF
   NSWindow* owner = original.window;
   ASSERT_TRUE(owner);
   NSPopover* picker = [[NSPopover alloc] init];
-  picker.behavior = NSPopoverBehaviorTransient;
+  picker.behavior = NSPopoverBehaviorApplicationDefined;
   NSViewController* controller = [[NSViewController alloc] init];
   controller.view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 180, 80)];
   picker.contentViewController = controller;
   [picker showRelativeToRect:NSMakeRect(5, 5, 10, 10) ofView:original preferredEdge:NSMaxYEdge];
+  ASSERT_TRUE(base::test::RunUntil([&] { return picker.shown; }));
   [controller.view.window makeKeyWindow];
   ASSERT_TRUE(base::test::RunUntil([&] { return !barc_tab_vault_focus_is_current(events.observation, focus); }));
   EXPECT_EQ(1, barc_tab_vault_field_is_current(events.observation, focus));
@@ -12647,6 +12365,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeCosmeticCacheBrowserTest,
   const int32_t window = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* owner = SharedWindow(window);
   auto* page = owner->GetTabStripModel()->GetActiveWebContents();
+  MountSelectedHostPage(owner);
   ASSERT_NO_FATAL_FAILURE(Navigate(owner, fixture_server.GetURL("scripts.test", "/fixed-tweaks-sandbox")));
   EXPECT_EQ("undefined", content::EvalJs(page, "typeof document.body.dataset.forbidden"));
   auto* settings = HostContentSettingsMapFactory::GetForProfile(owner->GetProfile());
@@ -12661,6 +12380,9 @@ IN_PROC_BROWSER_TEST_F(BarcNativeCosmeticCacheBrowserTest,
   ASSERT_TRUE(content::ExecJs(page, "document.addEventListener('freeze',()=>domAutomationController.send('frozen'));document.addEventListener('resume',()=>domAutomationController.send('resumed'));"));
   const int32_t peer = Open(kSharedPersonal, window, BARC_PROFILE_BLANK);
   ASSERT_EQ(1, barc_window_select(peer));
+  MountSelectedHostPage(SharedWindow(peer));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
   page->SetPageFrozen(true);
   std::string message;
   ASSERT_TRUE(lifecycle.WaitForMessage(&message));EXPECT_EQ("\"frozen\"", message);
@@ -12674,6 +12396,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeCosmeticCacheBrowserTest,
   ASSERT_EQ(u"old-body-finished", old_finished.WaitAndGetTitle());
   EXPECT_EQ("undefined", content::EvalJs(page, "typeof document.body.dataset.forbidden"));
   ASSERT_EQ(1, barc_window_select(window));
+  MountSelectedHostPage(owner);
   ASSERT_NO_FATAL_FAILURE(Navigate(owner, fixture_server.GetURL("scripts.test", "/fixed-tweaks")));
   EXPECT_EQ("fixed tweaks", content::EvalJs(page, "document.title"));
 }
@@ -13774,8 +13497,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeCosmeticCacheBrowserTest,
   ASSERT_TRUE(content::SetCookie(profile, server.GetURL("c.test", "/"), "secret=C; Secure; SameSite=None"));
   ASSERT_NO_FATAL_FAILURE(Navigate(owner, server.GetURL("a.test", "/start")));
   auto* page = owner->GetTabStripModel()->GetActiveWebContents();
-  NSView* header = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 240, 600)];
-  ASSERT_EQ(1, barc_window_attach_native_shell(window, (__bridge void*)header)); ASSERT_EQ(1, barc_window_show(window));
+  MountSelectedHostPage(owner); ASSERT_EQ(1, barc_window_show(window));
   content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
   content::WaitForHitTestData(page->GetPrimaryMainFrame());
   EXPECT_EQ("undefined", content::EvalJs(page, "typeof nookSocialDownloadNative"));
@@ -13860,6 +13582,7 @@ IN_PROC_BROWSER_TEST_F(BarcSocialParallelDownloadBrowserTest,
   auto* frame = owner->GetTabStripModel()->GetActiveWebContents()->GetPrimaryMainFrame();
   auto control_params = MediaRequest(frame, server.GetURL("a.test", "/parallel-control.png"));
   control_params->set_download_source(download::DownloadSource::UNKNOWN);
+  control_params->set_credentials_mode(network::mojom::CredentialsMode::kInclude);
   base::test::TestFuture<download::DownloadItem*, download::DownloadInterruptReason> control_started;
   control_params->set_callback(control_started.GetCallback());
   manager->DownloadUrl(std::move(control_params)); control_response.WaitForRequest();
@@ -13953,8 +13676,7 @@ IN_PROC_BROWSER_TEST_F(BarcAppLifetimeBrowserTest,
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work);
   ASSERT_TRUE(personal);
-  auto* view = BrowserView::GetBrowserViewForBrowser(work);
-  auto* host = view->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work)->widget();
   auto host_alive = host->GetWeakPtr();
   auto work_alive = work->GetWeakPtr();
   EXPECT_EQ(0, barc_window_set_app_lifetime(-1));
@@ -13979,7 +13701,7 @@ IN_PROC_BROWSER_TEST_F(BarcAppLifetimeBrowserTest,
   EXPECT_FALSE(Flags(personal_id) & BARC_DISCOVERY_EMPTY_STRIP);
 
   // Ordinary window and command traffic reaches the empty selected client.
-  EXPECT_EQ(nullptr, view->GetActiveWebContents());
+  EXPECT_EQ(nullptr, work->GetTabStripModel()->GetActiveWebContents());
   host->Show();
   host->Activate();
   host->SetBounds(gfx::Rect(40, 40, 900, 700));
@@ -14049,8 +13771,9 @@ IN_PROC_BROWSER_TEST_F(BarcAppLifetimeBrowserTest,
   auto* work = SharedWindow(work_id);
   ASSERT_TRUE(work);
   ASSERT_EQ(1, barc_window_set_app_lifetime(work_id));
+  Admit(work_id);
   ASSERT_EQ(1, barc_window_show(work_id));
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work)->widget();
   auto host_alive = host->GetWeakPtr();
   ASSERT_NO_FATAL_FAILURE(CloseOnlyTab(work_id));
   ASSERT_TRUE(SharedWindow(work_id));
@@ -14091,7 +13814,7 @@ IN_PROC_BROWSER_TEST_F(BarcAppLifetimeBrowserTest,
   ASSERT_NO_FATAL_FAILURE(CloseOnlyTab(work_id));
   ASSERT_TRUE(SharedWindow(work_id));
   EXPECT_TRUE(personal->IsSelectedForNativeWindow());
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work)->widget();
   auto host_alive = host->GetWeakPtr();
   NavigationEvents events;
   ASSERT_NE(0u, barc_tab_observe(personal_id, barc_window_tab_at(personal_id, 0),
@@ -14148,7 +13871,7 @@ IN_PROC_BROWSER_TEST_F(BarcAppLifetimeBrowserTest,
   ASSERT_EQ(1, barc_window_set_app_lifetime(work_id));
   ASSERT_EQ(1, barc_window_show(work_id));
   auto work_alive = work->GetWeakPtr();
-  auto* host = BrowserView::GetBrowserViewForBrowser(work)->browser_widget();
+  auto* host = bark::BarkWindowHost::ForBrowser(work)->widget();
 
   extensions::TestExtensionDir dir;
   dir.WriteManifest(R"({"manifest_version":3,"name":"Empty client",
@@ -14340,6 +14063,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, KeysReachOnlyPageCommandsAndWi
   auto* strip = browser()->GetTabStripModel();
   ASSERT_EQ(2, strip->count());
   ASSERT_EQ(0, strip->active_index());
+  MountSelectedHostPage(browser());
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   const bool bar = prefs->GetBoolean(bookmarks::prefs::kShowBookmarkBar);
   const size_t browsers = Browsers();
@@ -14349,7 +14073,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, KeysReachOnlyPageCommandsAndWi
   EXPECT_EQ(bar, prefs->GetBoolean(bookmarks::prefs::kShowBookmarkBar));
   Press(ui::VKEY_2, NSEventModifierFlagCommand);
   EXPECT_EQ(0, strip->active_index());
-  auto* focus = BrowserView::GetBrowserViewForBrowser(browser())->GetFocusManager();
+  auto* focus = bark::BarkWindowHost::ForBrowser(browser())->widget()->GetFocusManager();
   EXPECT_FALSE(focus->IsAcceleratorRegistered(ui::Accelerator(ui::VKEY_F7, ui::EF_NONE)));
   EXPECT_TRUE(focus->IsAcceleratorRegistered(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE)));
   EXPECT_TRUE(focus->IsAcceleratorRegistered(ui::Accelerator(ui::VKEY_ESCAPE, ui::EF_NONE)));
@@ -14478,6 +14202,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, PagesNeverSeeReservedKeys) {
   auto* contents = browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(content::ExecJs(contents,
       "window.keys = []; addEventListener('keydown', e => { keys.push(e.code); e.preventDefault(); })"));
+  MountSelectedHostPage(browser());
   NSView* page = contents->GetRenderWidgetHostView()->GetNativeView().GetNativeNSView();
   ASSERT_TRUE([Window() makeFirstResponder:page]);
   NSMenuItem* close = Item(IDC_CLOSE_WINDOW);
@@ -14534,19 +14259,23 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, HiddenPageTakesNoPageCommands)
   const int32_t id = browser()->GetSessionID().id();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), embedded_test_server()->GetURL("/title1.html")));
   auto* contents = browser()->GetTabStripModel()->GetActiveWebContents();
-  auto* view = BrowserView::GetBrowserViewForBrowser(browser());
+  auto* host = bark::BarkWindowHost::ForBrowser(browser());
+  MountSelectedHostPage(browser());
+  NSView* page = contents->GetNativeView().GetNativeNSView();
   NSMenuItem* reload = Item(IDC_RELOAD);
   ASSERT_TRUE(reload);
   EXPECT_TRUE([Window() validateUserInterfaceItem:reload]);
+  // The app hides the page it holds; the BrowserView era call is refused.
   EXPECT_EQ(0, barc_window_set_page_hidden(0, 1));
-  ASSERT_EQ(1, barc_window_set_page_hidden(id, 1));
+  EXPECT_EQ(0, barc_window_set_page_hidden(id, 1));
+  page.hidden = YES;
 
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand);
   EXPECT_EQ(0, Zoom());
   Press(ui::VKEY_F, NSEventModifierFlagCommand);
   EXPECT_FALSE(FindVisible());
   EXPECT_FALSE([Window() validateUserInterfaceItem:reload]);
-  EXPECT_FALSE(view->AcceleratorPressed(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE)));
+  EXPECT_FALSE(host->AcceleratorPressed(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE)));
   content::RunAllTasksUntilIdle();
   EXPECT_FALSE(DevToolsWindow::GetInstanceForInspectedWebContents(contents));
 
@@ -14557,11 +14286,19 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, HiddenPageTakesNoPageCommands)
   auto* personal = SharedWindow(personal_id);
   ASSERT_TRUE(work);
   ASSERT_TRUE(personal);
-  ASSERT_EQ(1, barc_window_set_page_hidden(work_id, 1));
+  Admit(work_id);
+  ASSERT_EQ(1, barc_window_show(work_id));
   ASSERT_EQ(1, barc_window_select(personal_id));
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return BrowserView::GetBrowserViewForBrowser(personal)->IsSelectedForNativeWindow();
+    return personal->IsSelectedForNativeWindow();
   }));
+  Navigate(personal, embedded_test_server()->GetURL("/title1.html"));
+  MountSelectedHostPage(personal);
+  NSView* personal_page = personal->GetTabStripModel()
+                              ->GetActiveWebContents()
+                              ->GetNativeView()
+                              .GetNativeNSView();
+  personal_page.hidden = YES;
   auto* work_zoom = zoom::ZoomController::FromWebContents(
       work->GetTabStripModel()->GetActiveWebContents());
   auto* personal_zoom = zoom::ZoomController::FromWebContents(
@@ -14569,11 +14306,19 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, HiddenPageTakesNoPageCommands)
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand, personal);
   EXPECT_EQ(0, personal_zoom->GetZoomLevel());
   EXPECT_EQ(0, work_zoom->GetZoomLevel());
-  ASSERT_EQ(1, barc_window_set_page_hidden(personal_id, 0));
+  personal_page.hidden = NO;
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand, personal);
   EXPECT_LT(personal_zoom->GetZoomLevel(), 0);
 
-  ASSERT_EQ(1, barc_window_set_page_hidden(id, 0));
+  // A page the app has not placed in the window takes none either.
+  page.hidden = NO;
+  [page removeFromSuperview];
+  EXPECT_FALSE([Window() validateUserInterfaceItem:reload]);
+  Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand);
+  EXPECT_EQ(0, Zoom());
+  EXPECT_FALSE(host->AcceleratorPressed(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE)));
+  MountSelectedHostPage(browser());
+
   EXPECT_TRUE([Window() validateUserInterfaceItem:reload]);
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand);
   EXPECT_LT(Zoom(), 0);

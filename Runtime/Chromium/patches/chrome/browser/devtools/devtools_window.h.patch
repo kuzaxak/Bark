@@ -1,16 +1,8 @@
 diff --git a/chrome/browser/devtools/devtools_window.h b/chrome/browser/devtools/devtools_window.h
-index e44b0c31ee..c449178a9e 100644
+index c630a63cf6..5b5d0ec1ad 100644
 --- a/chrome/browser/devtools/devtools_window.h
 +++ b/chrome/browser/devtools/devtools_window.h
-@@ -6,6 +6,7 @@
- #define CHROME_BROWSER_DEVTOOLS_DEVTOOLS_WINDOW_H_
- 
- #include <memory>
-+#include <optional>
- #include <string>
- 
- #include "base/callback_list.h"
-@@ -508,7 +509,9 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+@@ -523,7 +523,9 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
    // ownership of owned_main_web_contents_ to the tab strip of the Browser.
    void CreateDevToolsBrowser();
    BrowserWindow* GetInspectedBrowserWindow();
@@ -21,7 +13,7 @@ index e44b0c31ee..c449178a9e 100644
    void Show(const DevToolsToggleAction& action);
    void DoAction(const DevToolsToggleAction& action);
    void LoadCompleted();
-@@ -582,6 +585,9 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
+@@ -597,6 +599,9 @@ class DevToolsWindow : public DevToolsUIBindings::Delegate,
    bool close_on_detach_;
    LifeStage life_stage_;
    DevToolsToggleAction action_on_load_;

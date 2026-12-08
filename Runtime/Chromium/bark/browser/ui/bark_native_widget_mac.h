@@ -2,6 +2,7 @@
 #define BARK_BROWSER_UI_BARK_NATIVE_WIDGET_MAC_H_
 
 #include "base/memory/weak_ptr.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/widget/native_widget_mac.h"
 
@@ -33,11 +34,12 @@ class BarkNativeWidgetMac : public views::NativeWidgetMac {
   void ValidateUserInterfaceItem(
       int32_t command,
       remote_cocoa::mojom::ValidateUserInterfaceItemResult* result) override;
-  bool WillExecuteCommand(int32_t command,
-                          WindowOpenDisposition window_open_disposition,
-                          bool is_before_first_responder) override;
+  bool WillExecuteCommand(
+      int32_t command,
+      ui::mojom::WindowOpenDisposition window_open_disposition,
+      bool is_before_first_responder) override;
   bool ExecuteCommand(int32_t command,
-                      WindowOpenDisposition window_open_disposition,
+                      ui::mojom::WindowOpenDisposition window_open_disposition,
                       bool is_before_first_responder) override;
   views::internal::NativeWidgetPrivate* AsNativeWidgetPrivate() override;
   void PopulateCreateWindowParams(

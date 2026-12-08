@@ -12,7 +12,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts/runner/promote-bark-2.sh"
 HEADERS = Path("Packages/BarkEngine/BarkEngine.xcframework/macos-arm64_x86_64/Headers/BarcChromium")
-CHROMIUM = "158.0.8127.37"
+CHROMIUM = "159.0.8154.59"
 TRANSITION = ("appcast.xml", "Nook-1.5.5-universal.dmg")
 NOTES = "Bark 2.0.1 fixes zoom in Peek.\n\n### Fixed\n\n- Zoom shortcuts zoom the page shown in Peek"
 CHANGELOG = f"# Changelog\n\n## 2.0.1\n\n{NOTES}\n\n## 2.0.0\n\nBark 2.0.0 moves web pages to Chromium 158.\n"
@@ -95,7 +95,7 @@ class PromotionTests(unittest.TestCase):
         self.write(seed, {"Runtime/Chromium/CHROMIUM_VERSION": CHROMIUM + "\n", "CHANGELOG.md": CHANGELOG})
         self.commit(seed, "Prepare Bark 2.0.0")
         self.write(seed / HEADERS, self.pins("2.0.0"))
-        self.commit(seed, "Pin the Chromium 158 SDKs for Bark 2.0.0")
+        self.commit(seed, "Pin the Chromium 159 SDKs for Bark 2.0.0")
         self.git(seed, "tag", "-a", "bark-v2.0.0", "-m", "Bark 2.0.0")
         self.write(seed, {"Peek.swift": "zoom the shown Peek\n"})
         self.commit(seed, "Send zoom to a shown Peek")
@@ -174,7 +174,7 @@ class PromotionTests(unittest.TestCase):
         pinned = self.published("main")
         self.assertEqual(self.published("main^"), self.source)
         self.assertEqual(self.git(self.origin, "log", "-1", "--format=%s", "main"),
-                         "Pin the Chromium 158 SDKs for Bark 2.0.1")
+                         "Pin the Chromium 159 SDKs for Bark 2.0.1")
         self.assertEqual(self.git(self.origin, "show", f"main:{HEADERS}/engine-artifact-arm64.sha256"),
                          "arm64 2.0.1")
         self.assert_published(pinned)
