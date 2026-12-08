@@ -161,8 +161,8 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   // this window, so commands that act on the page do not reach it.
   bool IsSelectedPageHidden() const;
 
-  // ui::AcceleratorTarget: Chromium's accelerator table (F7, F12, Esc), run on
-  // the selected client.
+  // ui::AcceleratorTarget: the Chromium accelerators the app does not own, run
+  // on the selected client.
   bool AcceleratorPressed(const ui::Accelerator& accelerator) override;
   bool CanHandleAccelerators() const override;
 

@@ -3806,7 +3806,8 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_TRUE(preempted_during_wait);
   EXPECT_EQ(page, second_dialog->web_contents());
   // Local group cancellation is complete before the replacement profile-family
-  // close is refused. That later abort resets both regular and OTR controllers.
+  // close is refused. That refusal then reaches only the client whose
+  // beforeunload prompt was refused; the other client ran no prompt.
   EXPECT_EQ(1u, wait_work.Count(BARC_TAB_CLOSE_CANCELLED));
   EXPECT_EQ(1u, wait_otr.Count(BARC_TAB_CLOSE_CANCELLED));
   second_dialog->view()->CancelAppModalDialog();
