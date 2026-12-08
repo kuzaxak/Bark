@@ -1187,7 +1187,7 @@ publication.publish(Path(sys.argv[1]), "x86_64", True, sys.argv[2], sys.argv[3])
         original_policy_labels(build)
         localized = build / 'Bark.app/Contents/Resources' / policy_resource
         localized.write_text(localized.read_text().replace(
-            'As of Google Chrome version 154, applying', 'As of Bark version 154, applying'))
+            'As of Google Chrome version 99, this setting', 'As of Bark version 99, this setting'))
 
     refused('publish-policy-history', 'unapproved changes to the policy descriptions',
             'Upstream policy documentation differs', changed_policy_history)
