@@ -5730,6 +5730,17 @@ class BarcApplicationLaunchBrowserTest
     MountSelectedHostPage(SharedWindow(window));
     ASSERT_EQ(1, barc_window_show(window));
   }
+  // The pending page's own about:blank can still be committing when the
+  // delivered URL starts. Until the URL commits behind it, the tab shows the
+  // committed blank.
+  void WaitForTargetLoads() {
+    auto* browser = SharedWindow(target);
+    ASSERT_TRUE(browser);
+    for (int i = 0; i < browser->GetTabStripModel()->count(); ++i) {
+      ASSERT_TRUE(content::WaitForLoadStop(
+          browser->GetTabStripModel()->GetWebContentsAt(i)));
+    }
+  }
   int CountURL(const GURL& url) {
     auto* browser = SharedWindow(target);
     if (!browser) {
@@ -6101,6 +6112,7 @@ IN_PROC_BROWSER_TEST_F(
       [&] { return CountURL(GURL("data:text/plain,second-pending")) == 1; }));
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,first-pending")));
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,second-pending")));
   EXPECT_EQ(browsers_before + 1,
@@ -6190,6 +6202,7 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   EXPECT_EQ(before + 1, GlobalBrowserCollection::GetInstance()->GetSize());
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,uuid-then-opening")));
   EXPECT_EQ(1, CountURL(GURL("data:text/plain,during-opening")));
 }
