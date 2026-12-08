@@ -833,6 +833,10 @@ void BarkBrowserWindow::Close() {
     return;
   }
   auto alive = weak_factory_.GetWeakPtr();
+  host_->CancelUncommittedClose();
+  if (!alive) {
+    return;
+  }
   if (!unload->HandleBeforeClose() || !alive) {
     return;
   }

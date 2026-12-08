@@ -3847,6 +3847,91 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_TRUE(content::ExecJs(page, "onbeforeunload = null;"));
 }
 
+// The app closing one client while the window's group close waits on that
+// client's download warning ends the group close, so the window closes later.
+IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
+                       ClientCloseEndsPendingGroupDownloadWarning) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
+  ASSERT_TRUE(embedded_test_server()->Start());
+  SharedProfileResult opened;
+  barc_private_session_open_window(SharedProfileCompleted, &opened);
+  ASSERT_EQ(BARC_PROFILE_OK, opened.Get<0>());
+  const int32_t first_id = opened.Get<1>();
+  auto* first = SharedWindow(first_id);
+  ASSERT_TRUE(first);
+  ASSERT_NE(0, barc_tab_create(first_id, "about:blank", 1));
+  MountSelectedHostPage(first);
+  ASSERT_EQ(1, barc_window_show(first_id));
+  for (int i = 0; i < 2; ++i) {
+    BrowserWindowCreateParams params(*first->GetProfile(), true);
+    params.native_window_owner = first->GetSessionID();
+    auto* peer = CreateBrowserWindow(std::move(params));
+    ASSERT_TRUE(peer);
+    ASSERT_NE(0, barc_tab_create(peer->GetSessionID().id(), "about:blank", 1));
+  }
+  auto* host = bark::BarkWindowHost::ForBrowser(first);
+  ASSERT_TRUE(host);
+  ASSERT_EQ(3u, host->clients().size());
+  Profile* profile = first->GetProfile();
+  ASSERT_TRUE(profile->IsOffTheRecord());
+  auto* manager = profile->GetDownloadManager();
+  // Initialize the OTR default before overriding it for this warning fixture.
+  auto* download_prefs = DownloadPrefs::FromDownloadManager(manager);
+  profile->GetPrefs()->SetBoolean(prefs::kPromptForDownload, false);
+  ASSERT_FALSE(download_prefs->PromptForDownload());
+  base::ScopedClosureRunner cleanup(base::BindLambdaForTesting(
+      [profile_alive = profile->GetWeakPtr()] {
+        if (!profile_alive) {
+          return;
+        }
+        content::DownloadManager::DownloadVector items;
+        profile_alive->GetDownloadManager()->GetAllDownloads(&items);
+        for (const auto& item : items) {
+          item->Cancel(/*user_cancel=*/true);
+        }
+      }));
+  content::DownloadTestObserverInProgress progress(manager, 1);
+  ASSERT_NE(0,
+            barc_tab_create(
+                first_id,
+                embedded_test_server()
+                    ->GetURL(content::SlowDownloadHttpResponse::kKnownSizeUrl)
+                    .spec()
+                    .c_str(),
+                0));
+  progress.WaitForFinished();
+  auto* widget = host->widget();
+  auto shown_warning = [&] {
+    for (const auto& child :
+         views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
+      if (child->IsVisible() &&
+          views::AsViewClass<DownloadInProgressDialogView>(
+              child->GetClientContentsView())) {
+        return child->GetWeakPtr();
+      }
+    }
+    return base::WeakPtr<views::Widget>();
+  };
+  widget->Close();
+  base::WeakPtr<views::Widget> warning;
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!(warning = shown_warning()); }));
+  ASSERT_TRUE(host->HasPhysicalClosePending());
+  auto warned = host->selected()->browser()->GetWeakPtr();
+  ASSERT_EQ(1, barc_window_close(warned->GetSessionID().id()));
+  EXPECT_FALSE(host->HasPhysicalClosePending());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !warned; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !shown_warning(); }));
+  ASSERT_EQ(2u, host->clients().size());
+  widget->Close();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !!(warning = shown_warning()); }));
+  EXPECT_TRUE(host->HasPhysicalClosePending());
+  warning->widget_delegate()->AsDialogDelegate()->CancelDialog();
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return !host->HasPhysicalClosePending(); }));
+  EXPECT_EQ(2u, host->clients().size());
+}
+
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
                        RendererFailurePreservesOtherProfileDocument) {
   ASSERT_TRUE(embedded_test_server()->Start());

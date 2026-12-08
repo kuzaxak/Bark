@@ -1216,6 +1216,13 @@ void BarkWindowHost::CommitPhysicalClose() {
   }
 }
 
+void BarkWindowHost::CancelUncommittedClose() {
+  if (close_phase_ != ClosePhase::kIdle &&
+      close_phase_ != ClosePhase::kCommitted) {
+    CancelPhysicalClose();
+  }
+}
+
 void BarkWindowHost::CancelPhysicalClose() {
   close_warning_observation_.Reset();
   close_weak_factory_.InvalidateWeakPtrs();

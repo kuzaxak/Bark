@@ -114,6 +114,8 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   bool IsPhysicalCloseCommitted() const {
     return close_phase_ == ClosePhase::kCommitted;
   }
+  // A client closing on its own ends a group close that has not committed.
+  void CancelUncommittedClose();
 
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
