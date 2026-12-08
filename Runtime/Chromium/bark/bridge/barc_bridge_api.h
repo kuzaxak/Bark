@@ -938,12 +938,14 @@ struct BarcBridge {
   // cancels publication. Acceptance never loads, selects, shows or wakes a page.
   int (* _Nonnull tab_capture_thumbnail)(uint64_t observation, uint64_t request,
                                          BarcTabThumbnailCallback callback);
-  // JPEG of the last rendered viewport, including a hidden retained surface.
-  // No renderer show/wake/painting request. max_width: 1..4096 pixels; output
-  // dimensions <=4096, <=8 Mi pixels, encoded <=8 MiB. Shares thumbnail slot.
-  // Accepted delivery uses the existing observation context; stale/unavailable
-  // results deliver zero bytes. Explicit cancel suppresses delivery; the shared
-  // slot stays busy until the underlying compositor/encoder work retires.
+  // JPEG of the last rendered viewport of a page shown in a window. A page the
+  // app hides or takes out of its window keeps no surface, so its accepted
+  // request delivers zero bytes. No renderer show/wake/painting request.
+  // max_width: 1..4096 pixels; output dimensions <=4096, <=8 Mi pixels, encoded
+  // <=8 MiB. Shares thumbnail slot. Accepted delivery uses the existing
+  // observation context; stale/unavailable results deliver zero bytes. Explicit
+  // cancel suppresses delivery; the shared slot stays busy until the underlying
+  // compositor/encoder work retires.
   int (* _Nonnull tab_capture_screenshot)(uint64_t observation, uint64_t request,
                                           int32_t max_width,
                                           BarcTabThumbnailCallback callback);
