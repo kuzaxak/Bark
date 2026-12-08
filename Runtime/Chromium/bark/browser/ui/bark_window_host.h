@@ -157,8 +157,8 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   // this window.
   void FocusSelectedPage();
 
-  // The app has hidden the selected client's active page in this window, so
-  // commands that act on the page do not reach it.
+  // The app has hidden the selected client's active page or not placed it in
+  // this window, so commands that act on the page do not reach it.
   bool IsSelectedPageHidden() const;
 
   // ui::AcceleratorTarget: Chromium's accelerator table (F7, F12, Esc), run on

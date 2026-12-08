@@ -14062,6 +14062,7 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, KeysReachOnlyPageCommandsAndWi
   auto* strip = browser()->GetTabStripModel();
   ASSERT_EQ(2, strip->count());
   ASSERT_EQ(0, strip->active_index());
+  MountSelectedHostPage(browser());
   PrefService* prefs = browser()->GetProfile()->GetPrefs();
   const bool bar = prefs->GetBoolean(bookmarks::prefs::kShowBookmarkBar);
   const size_t browsers = Browsers();
@@ -14308,7 +14309,15 @@ IN_PROC_BROWSER_TEST_F(BarcNativeKeysBrowserTest, HiddenPageTakesNoPageCommands)
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand, personal);
   EXPECT_LT(personal_zoom->GetZoomLevel(), 0);
 
+  // A page the app has not placed in the window takes none either.
   page.hidden = NO;
+  [page removeFromSuperview];
+  EXPECT_FALSE([Window() validateUserInterfaceItem:reload]);
+  Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand);
+  EXPECT_EQ(0, Zoom());
+  EXPECT_FALSE(host->AcceleratorPressed(ui::Accelerator(ui::VKEY_F12, ui::EF_NONE)));
+  MountSelectedHostPage(browser());
+
   EXPECT_TRUE([Window() validateUserInterfaceItem:reload]);
   Press(ui::VKEY_OEM_MINUS, NSEventModifierFlagCommand);
   EXPECT_LT(Zoom(), 0);

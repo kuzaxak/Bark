@@ -725,11 +725,7 @@ bool BarkWindowHost::IsSelectedPageHidden() const {
   auto* contents =
       selected_ ? selected_->browser()->GetTabStripModel()->GetActiveWebContents()
                 : nullptr;
-  NSView* page = contents ? contents->GetNativeView().GetNativeNSView() : nil;
-  NSWindow* window =
-      widget_ ? widget_->GetNativeWindow().GetNativeNSWindow() : nil;
-  return page && window && page.window == window &&
-         page.hiddenOrHasHiddenAncestor;
+  return contents && !IsPageMounted(contents);
 }
 
 void BarkWindowHost::FocusSelectedPage() {
