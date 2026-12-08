@@ -1288,6 +1288,15 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_EQ(1, barc_window_show(work_id));
   auto* contents = work->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(host->IsPageMounted(contents));
+  // Chromium refuses a chooser for a page that is not visible, and another
+  // app's window on the test machine can cover this inactive one.
+  const auto in_front = [&] {
+    [host->widget()->GetNativeWindow().GetNativeNSWindow() orderFrontRegardless];
+    return base::test::RunUntil([&] {
+      return contents->GetVisibility() == content::Visibility::VISIBLE;
+    });
+  };
+  ASSERT_TRUE(in_front());
   auto* tab = tabs::TabInterface::MaybeGetFromContents(contents);
   ASSERT_TRUE(tab);
   auto* factory = ui::FakeSelectFileDialog::RegisterFactory();
@@ -1337,6 +1346,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   ASSERT_EQ(1, barc_tab_select(work_id, work_tab));
   ASSERT_NO_FATAL_FAILURE(mount(work_id, work_tab));
   active->DidBecomeInactive();
+  ASSERT_TRUE(in_front());
   auto shown = base::MakeRefCounted<UploadSelectionListener>();
   FileSelectHelper::RunFileChooser(contents->GetPrimaryMainFrame(), shown,
                                   params);
