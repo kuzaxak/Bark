@@ -9240,6 +9240,11 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
       "({toJSON(){location.href=" + content::JsReplace("$1", second) + ";return 'old'}})"}) {
     Navigate(work, first);
     content::TestNavigationObserver navigated(contents);
+    // A `then` getter runs twice, so the page starts the same navigation twice.
+    // Chromium drops the first as a duplicate and can report the load stopped
+    // before the second one starts.
+    navigated.set_wait_event(
+        content::TestNavigationObserver::WaitEvent::kNavigationFinished);
     ++request;
     ASSERT_EQ(1, barc_tab_evaluate_script(events.token, request, 0, 0,
         source.c_str(), NavigationEvents::ReceiveScript));
