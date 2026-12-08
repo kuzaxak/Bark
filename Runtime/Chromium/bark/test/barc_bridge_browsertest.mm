@@ -1733,7 +1733,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
-                       ScreenshotCopiesHiddenRetainedViewportWithoutChangingOwner) {
+                       ScreenshotCopiesTheShownViewportWithoutChangingOwner) {
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
       [](const net::test_server::HttpRequest& request)
           -> std::unique_ptr<net::test_server::HttpResponse> {
@@ -1763,26 +1763,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   content::WaitForCopyableViewInWebContents(page);
   const auto viewport = page->GetRenderWidgetHostView()->GetViewBounds().size();
   const double viewport_scale = page->GetRenderWidgetHostView()->GetDeviceScaleFactor();
-  ASSERT_TRUE(content::ExecJs(page, R"(
-    window.bootstraps=1;window.unsaved='draft';window.animationFrames=0;
-    function animation(){animationFrames++;requestAnimationFrame(animation)}requestAnimationFrame(animation);
-    document.addEventListener('visibilitychange',()=>{
-      if(document.hidden){window.hiddenCount=animationFrames;domAutomationController.send('shot-hidden')}
-    });
-    document.addEventListener('freeze',()=>{window.frozenCount=animationFrames;domAutomationController.send('shot-frozen')});
-    document.addEventListener('resume',()=>domAutomationController.send('shot-resumed:'+(animationFrames===frozenCount)));
-  )"));
-  content::DOMMessageQueue lifecycle(page);
-  // While the window shows no page of its own, the app hides the page it holds
-  // and keeps it in the window.
-  page->GetNativeView().GetNativeNSView().hidden = YES;
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
-  std::string message;
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  ASSERT_EQ("\"shot-hidden\"", message);
-  // The first copy is from an ordinary hidden, unfrozen document. Freezing it
-  // here would hide a capture path that accidentally restarts hidden painting.
+  ASSERT_TRUE(content::ExecJs(page, "window.bootstraps=1;window.unsaved='draft';"));
   NavigationEvents events;
   events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
   ASSERT_NE(0u, events.token);
@@ -1792,7 +1773,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   personal->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
   ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 2, 1200, NavigationEvents::ReceiveThumbnail));
   EXPECT_FALSE(page->IsBeingCaptured());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_EQ(content::Visibility::VISIBLE, page->GetVisibility());
   EXPECT_TRUE(work->IsSelectedForNativeWindow());
   EXPECT_FALSE(personal->IsSelectedForNativeWindow());
   EXPECT_EQ(0, barc_tab_capture_screenshot(events.token, 3, 1200, NavigationEvents::ReceiveThumbnail));
@@ -1812,29 +1793,13 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_NEAR(SkColorGetB(center), 60, 8); // Work page, never the other profile's blue one.
   EXPECT_TRUE(work->IsSelectedForNativeWindow());
   EXPECT_FALSE(personal->IsSelectedForNativeWindow());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_EQ(content::Visibility::VISIBLE, page->GetVisibility());
   EXPECT_FALSE(page->IsBeingCaptured());
-  EXPECT_EQ(true, content::EvalJs(page, "animationFrames===hiddenCount"));
-  // Also preserve an already-frozen document; this is additional coverage,
-  // rather than the precondition that makes the ordinary-hidden test pass.
-  page->SetPageFrozen(true);
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  ASSERT_EQ("\"shot-frozen\"", message);
-  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 20, 1200, NavigationEvents::ReceiveThumbnail));
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
-  ASSERT_FALSE(events.thumbnail.empty());
-  EXPECT_FALSE(gfx::JPEGCodec::Decode(events.thumbnail).drawsNothing());
-  EXPECT_TRUE(work->IsSelectedForNativeWindow());
-  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
-  EXPECT_FALSE(page->IsBeingCaptured());
-  page->SetPageFrozen(false);
-  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
-  EXPECT_EQ("\"shot-resumed:true\"", message);
   EXPECT_EQ("draft:1", content::EvalJs(page, "unsaved+':'+bootstraps"));
   // Policy is checked again after copying/encoding, not only at admission.
   ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 4, 1200, NavigationEvents::ReceiveThumbnail));
   work->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, true);
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 3; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
   EXPECT_TRUE(events.thumbnail.empty());
   EXPECT_EQ(0, barc_tab_capture_screenshot(events.token, 5, 1200, NavigationEvents::ReceiveThumbnail));
   work->GetProfile()->GetPrefs()->SetBoolean(prefs::kDisableScreenshots, false);
@@ -1846,7 +1811,7 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     return barc_tab_capture_screenshot(events.token, 7, 1200, NavigationEvents::ReceiveThumbnail) == 1;
   }));
   Navigate(work, embedded_test_server()->GetURL("/title2.html"));
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 4; }));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 3; }));
   EXPECT_EQ(7u, events.thumbnail_request);
   EXPECT_TRUE(events.thumbnail.empty());
   const auto stale = events.token;
@@ -1854,11 +1819,12 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   EXPECT_EQ(0, barc_tab_capture_screenshot(stale, 8, 1200, NavigationEvents::ReceiveThumbnail));
 }
 
-// Showing another client's page takes the previous page out of the window, as
-// the app does when it deselects a page. There is no surface left to copy, so
-// the request delivers nothing, and the page is neither woken nor selected.
+// The app hides the page it holds while the window shows no page of its own,
+// and takes a page out of the window when it shows another one. Neither page
+// keeps a surface to copy, so the request delivers nothing, and the page is
+// neither woken nor selected.
 IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
-                       ScreenshotOfAPageOutOfTheWindowDeliversNothing) {
+                       ScreenshotOfAHiddenOrRemovedPageDeliversNothing) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const int32_t work_id = Open(kSharedWork, 0, BARC_PROFILE_BLANK);
   auto* work = SharedWindow(work_id);
@@ -1876,6 +1842,26 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
     });
   )"));
   content::DOMMessageQueue lifecycle(page);
+  NavigationEvents events;
+  events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
+  ASSERT_NE(0u, events.token);
+  NSView* view = page->GetNativeView().GetNativeNSView();
+  view.hidden = YES;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
+  std::string message;
+  ASSERT_TRUE(lifecycle.WaitForMessage(&message));
+  ASSERT_EQ("\"shot-hidden\"", message);
+  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 1, 1200, NavigationEvents::ReceiveThumbnail));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 1; }));
+  EXPECT_TRUE(events.thumbnail.empty());
+  EXPECT_FALSE(page->IsBeingCaptured());
+  EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
+  EXPECT_EQ(true, content::EvalJs(page, "animationFrames===hiddenCount"));
+  EXPECT_TRUE(work->IsSelectedForNativeWindow());
+  view.hidden = NO;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return page->GetVisibility() == content::Visibility::VISIBLE; }));
   const int32_t personal_id = Open(kSharedPersonal, work_id, BARC_PROFILE_BLANK);
   auto* personal = SharedWindow(personal_id);
   Navigate(personal, embedded_test_server()->GetURL("/title2.html"));
@@ -1883,16 +1869,12 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
   MountSelectedHostPage(personal);
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return page->GetVisibility() == content::Visibility::HIDDEN; }));
-  EXPECT_EQ(nil, page->GetNativeView().GetNativeNSView().window);
-  std::string message;
+  EXPECT_EQ(nil, view.window);
   ASSERT_TRUE(lifecycle.WaitForMessage(&message));
   ASSERT_EQ("\"shot-hidden\"", message);
-  NavigationEvents events;
-  events.token = barc_tab_observe(work_id, tab, NavigationEvents::Receive, &events);
-  ASSERT_NE(0u, events.token);
-  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 1, 1200, NavigationEvents::ReceiveThumbnail));
-  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 1; }));
-  EXPECT_EQ(1u, events.thumbnail_request);
+  ASSERT_EQ(1, barc_tab_capture_screenshot(events.token, 2, 1200, NavigationEvents::ReceiveThumbnail));
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.thumbnail_calls == 2; }));
+  EXPECT_EQ(2u, events.thumbnail_request);
   EXPECT_TRUE(events.thumbnail.empty());
   EXPECT_FALSE(page->IsBeingCaptured());
   EXPECT_EQ(content::Visibility::HIDDEN, page->GetVisibility());
