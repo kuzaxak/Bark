@@ -5972,6 +5972,7 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   EXPECT_EQ(3u, barc_window_tab_count(target));
   [AppController.sharedController openStartupUrls];
   base::RunLoop().RunUntilIdle();
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
   EXPECT_EQ(1, CountURL(cli));
   EXPECT_EQ(1, CountURL(early));
   EXPECT_EQ(3u, barc_window_tab_count(target));
@@ -6000,10 +6001,12 @@ IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
   [AppController.sharedController
       application:NSApp
          openURLs:@[ [NSURL URLWithString:@"data:text/html,exact-owner"] ]];
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return barc_window_tab_count(target) == work_tabs + 1; }));
+  const GURL url("data:text/html,exact-owner");
+  ASSERT_TRUE(base::test::RunUntil([&] { return CountURL(url) == 1; }));
+  ASSERT_NO_FATAL_FAILURE(WaitForTargetLoads());
+  EXPECT_EQ(work_tabs + 1, barc_window_tab_count(target));
   EXPECT_EQ(peer_tabs, barc_window_tab_count(peer));
-  EXPECT_EQ(1, CountURL(GURL("data:text/html,exact-owner")));
+  EXPECT_EQ(1, CountURL(url));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcApplicationLaunchBrowserTest,
