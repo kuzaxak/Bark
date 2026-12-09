@@ -321,8 +321,14 @@ typedef void (*BarcTabCallback)(void* context, uint64_t observation,
                                int32_t error, uint32_t flags);
 
 // Pawl is opt-in per model-bound page. focus=0 cancels the previous capability.
-// Strings/view are borrowed only during this UI-thread callback.
-enum BarcVaultFieldKind { BARC_VAULT_PASSWORD = 0, BARC_VAULT_ONE_TIME_CODE = 1 };
+// Strings/view are borrowed only during this UI-thread callback. Kinds are
+// appended without a new version; an app ignores a kind it does not know.
+// A sign-in form's username field whose form has a visible password field is
+// reported as BARC_VAULT_PASSWORD, and its fill writes both fields.
+// BARC_VAULT_USERNAME is a username-only step; its fill takes an empty secret.
+enum BarcVaultFieldKind {
+  BARC_VAULT_PASSWORD = 0, BARC_VAULT_ONE_TIME_CODE = 1, BARC_VAULT_USERNAME = 2
+};
 typedef void (*BarcVaultCallback)(void* context, uint64_t observation,
     uint64_t focus, const char* origin, int32_t kind, void* native_view,
     double x, double y, double width, double height);
@@ -932,12 +938,14 @@ struct BarcBridge {
   // cancels publication. Acceptance never loads, selects, shows or wakes a page.
   int (* _Nonnull tab_capture_thumbnail)(uint64_t observation, uint64_t request,
                                          BarcTabThumbnailCallback callback);
-  // JPEG of the last rendered viewport, including a hidden retained surface.
-  // No renderer show/wake/painting request. max_width: 1..4096 pixels; output
-  // dimensions <=4096, <=8 Mi pixels, encoded <=8 MiB. Shares thumbnail slot.
-  // Accepted delivery uses the existing observation context; stale/unavailable
-  // results deliver zero bytes. Explicit cancel suppresses delivery; the shared
-  // slot stays busy until the underlying compositor/encoder work retires.
+  // JPEG of the last rendered viewport of a page shown in a window. A page the
+  // app hides or takes out of its window keeps no surface, so its accepted
+  // request delivers zero bytes. No renderer show/wake/painting request.
+  // max_width: 1..4096 pixels; output dimensions <=4096, <=8 Mi pixels, encoded
+  // <=8 MiB. Shares thumbnail slot. Accepted delivery uses the existing
+  // observation context; stale/unavailable results deliver zero bytes. Explicit
+  // cancel suppresses delivery; the shared slot stays busy until the underlying
+  // compositor/encoder work retires.
   int (* _Nonnull tab_capture_screenshot)(uint64_t observation, uint64_t request,
                                           int32_t max_width,
                                           BarcTabThumbnailCallback callback);
