@@ -103,7 +103,7 @@ struct ChromiumSidebarShell: View {
             }
             VStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if browserManager.showTabClosureToast && browserManager.tabClosureToastCount > 0 {
+                if browserManager.showTabClosureToast && browserManager.tabClosureToastCount > 0 && registry.activeWindowId == window.id {
                     TabClosureToast()
                 }
                 if window.isShowingCopyURLToast {
@@ -195,7 +195,7 @@ struct ChromiumSidebarShell: View {
                 }
             }
             .background {
-                if browserManager.dialogManager.isVisible {
+                if browserManager.dialogManager.isVisible && registry.activeWindowId == window.id {
                     ChromiumPagePanel(content: DialogView()
                         .environmentObject(browserManager)
                         .environmentObject(browserManager.gradientColorManager)
@@ -234,11 +234,17 @@ struct ChromiumSidebarShell: View {
 
     var body: some View {
         let sidebar = hostedSidebar
-        let backdrop = AnyView(ChromiumSpaceBackground(chrome: spaceChrome, isActive: registry.activeWindowId == window.id)
+        let isActiveWindow = registry.activeWindowId == window.id
+        let chrome = spaceChrome
+        let backdropKey = ChromiumWindowRootLink.BackdropKey(chrome: chrome, isActive: isActiveWindow)
+        let backdrop = AnyView(ChromiumSpaceBackground(chrome: chrome, isActive: isActiveWindow)
             .environment(\.nookSettings, storage.settings))
         let layout = browserManager.splitManager.pageLayout(in: window)
+        let splitKey = ChromiumWindowRootLink.SplitKey(layout: layout, focused: window.selectedItemID)
         ChromiumLibraryPush(window: window, link: { [window, hover] library, open in
-            ChromiumWindowRootLink(sidebar: sidebar, hover: hover, backdrop: backdrop, split: splitLink(layout), flights: { [window] root in
+            ChromiumWindowRootLink(windowID: window.id, sidebarVisible: window.isSidebarVisible,
+                sidebar: sidebar, hover: hover, backdropKey: backdropKey, backdrop: backdrop,
+                splitKey: splitKey, split: splitLink(layout), flights: { [window] root in
                     AnyView(DownloadFlightOverlay(target: .path { [weak root] download in
                         root?.downloadFlight(from: download.launchPoint, startedIn: download.sourceWindow)
                     }).environment(window))
@@ -478,9 +484,22 @@ private struct ChromiumLibraryColumn: View {
 /// background, and starts the leading-edge tracking that reveals a hidden sidebar. In Chromium's own
 /// window there is no such root and it does nothing.
 private struct ChromiumWindowRootLink: NSViewRepresentable {
+    struct BackdropKey: Equatable {
+        var chrome: ChromiumSpaceChrome
+        var isActive: Bool
+    }
+    struct SplitKey: Equatable {
+        var layout: SplitViewManager.PageLayout?
+        var focused: UUID?
+    }
+
+    let windowID: UUID
+    let sidebarVisible: Bool
     let sidebar: ChromiumWindowRoot.Sidebar
     let hover: HoverSidebarManager
+    let backdropKey: BackdropKey
     let backdrop: AnyView
+    let splitKey: SplitKey
     let split: SplitLink
     /// A starting download's flight over the whole window, made once for the root it goes in.
     let flights: (ChromiumWindowRoot) -> AnyView
@@ -501,9 +520,13 @@ private struct ChromiumWindowRootLink: NSViewRepresentable {
     }
 
     final class Link: NSView {
+        var windowID: UUID?
+        var sidebarVisible = true
         var sidebar = ChromiumWindowRoot.Sidebar.shown
+        var splitKey: SplitKey?
         var split: SplitLink?
         weak var hover: HoverSidebarManager?
+        var backdropKey: BackdropKey?
         var backdrop: AnyView?
         var flights: ((ChromiumWindowRoot) -> AnyView)?
         var library = ChromiumWindowRoot.Library.shut
@@ -513,11 +536,21 @@ private struct ChromiumWindowRootLink: NSViewRepresentable {
         var swipeChanged: (CGFloat) -> Void = { _ in }
         var swipeEnded: (CGFloat, CGFloat, CGFloat) -> Void = { _, _, _ in }
         private var backdropHost: NSHostingView<AnyView>?
+        private var lastBackdropKey: BackdropKey?
+        private var lastSplitKey: SplitKey?
+        private var hasShownSplit = false
         private var flightsHost: NSHostingView<AnyView>?
         private let swipeSurface = LibrarySwipeSurfaceView()
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if window == nil, let id = windowID {
+                hover?.removeWindow(id)
+                hasShownSplit = false
+                lastSplitKey = nil
+                return
+            }
+            hasShownSplit = false
             apply()
             extensionActionsChanged()
         }
@@ -526,8 +559,13 @@ private struct ChromiumWindowRootLink: NSViewRepresentable {
             while let view = ancestor, !(view is ChromiumWindowRoot) { ancestor = view.superview }
             guard let root = ancestor as? ChromiumWindowRoot else { return }
             root.extensionActionsChanged = { [weak self] in self?.extensionActionsChanged() }
-            hover?.start()
-            if let backdrop {
+            if let id = windowID {
+                hover?.setSidebarVisible(sidebarVisible, for: id)
+            } else {
+                hover?.start()
+            }
+            if let backdrop, backdropHost == nil || backdropKey != lastBackdropKey {
+                lastBackdropKey = backdropKey
                 if let backdropHost { backdropHost.rootView = backdrop } else {
                     let host = NSHostingView(rootView: backdrop)
                     host.safeAreaRegions = []
@@ -545,7 +583,11 @@ private struct ChromiumWindowRootLink: NSViewRepresentable {
                 root.dividerMoved = split.moveDivider
                 root.dividerReleased = split.dividerReleased
                 root.makeEmptyPane = split.emptyPane
-                split.show()
+                if !hasShownSplit || splitKey != lastSplitKey {
+                    hasShownSplit = true
+                    lastSplitKey = splitKey
+                    split.show()
+                }
             }
             root.sidebarWidth = ChromiumWindowRoot.Arc.sidebarWidth
             root.library = library
@@ -562,9 +604,13 @@ private struct ChromiumWindowRootLink: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Link { Link() }
     func updateNSView(_ link: Link, context: Context) {
+        link.windowID = windowID
+        link.sidebarVisible = sidebarVisible
         link.hover = hover
         link.sidebar = sidebar
+        link.backdropKey = backdropKey
         link.backdrop = backdrop
+        link.splitKey = splitKey
         link.split = split
         link.flights = flights
         link.library = library

@@ -163,7 +163,7 @@ extension TabsController {
                 liveStatus[folderID] = nil
             case .failure(let error):
                 liveStatus[folderID] = (error as? LiveFetch.Failure) == .signedOut ? .signedOut : .failed
-                log.info("Live folder refresh failed: \(String(describing: error), privacy: .public)")
+                log.info("Live folder refresh failed: \(String(describing: error), privacy: .private)")
             }
         }
         liveRefreshTasks[folderID] = task

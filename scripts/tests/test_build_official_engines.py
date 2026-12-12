@@ -169,6 +169,25 @@ class RunnerEngineTests(unittest.TestCase):
             self.assertEqual(actions, [("build", "arm64"), ("publish", "arm64"), ("pair",)])
             prepare.assert_called_once()
 
+    def test_has_local_sdk_cache_reports_cache_presence(self):
+        cache_root = self.scratch / "cache"
+        cache_package = cache_root / "sdks/example/Package"
+        def verify(package, arch):
+            marker = builder.artifact_directory(package, arch) / "marker"
+            return marker.read_text() if marker.is_file() else None
+
+        with (
+            patch.object(builder, "preparation_inputs", return_value=({}, {})),
+            patch.object(builder, "sdk_key", return_value="example"),
+            patch.object(builder, "verified_sdk", side_effect=verify),
+        ):
+            self.assertIsNone(builder.local_sdk_cache_package(cache_root))
+            for arch, _ in builder.ARCHITECTURES:
+                engine = builder.artifact_directory(cache_package, arch)
+                engine.mkdir(parents=True, exist_ok=True)
+                (engine / "marker").write_text(arch)
+            self.assertEqual(builder.local_sdk_cache_package(cache_root), cache_package.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

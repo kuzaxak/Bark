@@ -140,6 +140,18 @@ def verified_sdk(package, arch):
     return pin
 
 
+def clone_or_copytree(source, destination):
+    """Clone on APFS when possible to avoid rewriting multi-GB SDK artifacts."""
+    if sys.platform == "darwin":
+        result = subprocess.run(["/bin/cp", "-cRp", str(source), str(destination)],
+                                capture_output=True)
+        if result.returncode == 0:
+            return
+        if destination.exists():
+            shutil.rmtree(destination)
+    shutil.copytree(source, destination, symlinks=True)
+
+
 def stage_pair(package, output):
     target = output / "Package"
     if target.resolve() == package:
@@ -148,7 +160,7 @@ def stage_pair(package, output):
         raise ValueError(f"{target}: use a new output directory for a different SDK pair")
     with tempfile.TemporaryDirectory(prefix=".bark-engines-", dir=output) as scratch:
         copied = Path(scratch) / "Package"
-        shutil.copytree(package, copied, symlinks=True)
+        clone_or_copytree(package, copied)
         copied.replace(target)
     return target
 
@@ -234,16 +246,25 @@ def build_pair(args):
         })
 
 
+def local_sdk_cache_package(cache_root):
+    mounts, patches = preparation_inputs()
+    key = sdk_key(recipe_digest(mounts, patches))
+    package = cache_root.expanduser().resolve() / "sdks" / key / "Package"
+    return package if all(verified_sdk(package, arch) for arch, _ in ARCHITECTURES) else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--macos-sdk", type=Path, required=True, help="stable path to the pinned Apple SDK")
     parser.add_argument("--output", type=Path, help="release job's SDK staging directory")
     parser.add_argument("--print-sdk-cache-key", action="store_true", help="print the exact SDK cache key without building")
+    parser.add_argument("--has-local-sdk-cache", action="store_true",
+                        help="exit 0 when the runner-local cache already holds a verified SDK pair for this recipe")
     parser.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE, help="persistent runner-local cache")
     parser.add_argument("--checkout", type=Path, help="adopt an existing isolated pinned gclient checkout")
-    parser.add_argument("--jobs", type=int, choices=range(1, 9), default=6)
+    parser.add_argument("--jobs", type=int, choices=range(1, 33), default=6)
     args = parser.parse_args()
-    if not args.print_sdk_cache_key and args.output is None:
+    if not args.print_sdk_cache_key and not args.has_local_sdk_cache and args.output is None:
         parser.error("--output is required when building")
     try:
         if not shutil.which("rustc") or not shutil.which("cargo"):
@@ -252,6 +273,13 @@ def main():
         if args.print_sdk_cache_key:
             official_sdk(args.macos_sdk)
             print(sdk_key())
+        elif args.has_local_sdk_cache:
+            official_sdk(args.macos_sdk)
+            package = local_sdk_cache_package(args.cache_root)
+            if package is not None:
+                print(package)
+            else:
+                sys.exit(1)
         else:
             build_pair(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

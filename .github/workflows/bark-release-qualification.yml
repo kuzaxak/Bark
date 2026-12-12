@@ -112,7 +112,10 @@ jobs:
       - name: Qualify the notarized Bark candidate and verify its native receipt
         shell: bash
         run: |
-          image="$RUNNER_TEMP/bark-release/Bark-2.0.0-202611200002-macos-$BARK_QUALIFICATION_ARCH.dmg"
+          shopt -s nullglob
+          images=("$RUNNER_TEMP/bark-release"/Bark-*-macos-"$BARK_QUALIFICATION_ARCH".dmg)
+          (( ${#images[@]} == 1 )) || { echo "Expected 1 DMG for $BARK_QUALIFICATION_ARCH, found ${#images[@]}" >&2; exit 1; }
+          image="${images[0]}"
           app="$RUNNER_TEMP/bark-migration/Bark.app"
           output="$RUNNER_TEMP/bark-walk"
           python -B Tests/ChromiumStartup/qualify.py --app "$app" --image "$image" \
@@ -259,10 +262,13 @@ jobs:
           rm "$incoming/BarkSDK.tar.gz"
       - name: Copy the signed candidate from its release image
         run: |
+          shopt -s nullglob
+          images=("$RUNNER_TEMP/bark-release"/Bark-*-macos-"$BARK_QUALIFICATION_ARCH".dmg)
+          (( ${#images[@]} == 1 )) || { echo "Expected 1 DMG for $BARK_QUALIFICATION_ARCH, found ${#images[@]}" >&2; exit 1; }
+          image="${images[0]}"
           mount="$RUNNER_TEMP/bark-image"
           mkdir "$mount" "$RUNNER_TEMP/bark-candidate"
-          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" \
-            "$RUNNER_TEMP/bark-release/Bark-2.0.0-202611200002-macos-$BARK_QUALIFICATION_ARCH.dmg"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image"
           status=0
           ditto "$mount/Bark.app" "$RUNNER_TEMP/bark-candidate/Bark.app" || status=$?
           hdiutil detach "$mount"
@@ -279,7 +285,10 @@ jobs:
           fi
       - name: Qualify the notarized Bark candidate and verify its native receipt
         run: |
-          image="$RUNNER_TEMP/bark-release/Bark-2.0.0-202611200002-macos-$BARK_QUALIFICATION_ARCH.dmg"
+          shopt -s nullglob
+          images=("$RUNNER_TEMP/bark-release"/Bark-*-macos-"$BARK_QUALIFICATION_ARCH".dmg)
+          (( ${#images[@]} == 1 )) || { echo "Expected 1 DMG for $BARK_QUALIFICATION_ARCH, found ${#images[@]}" >&2; exit 1; }
+          image="${images[0]}"
           app="$RUNNER_TEMP/bark-candidate/Bark.app"
           output="$RUNNER_TEMP/bark-walk"
           status=0

@@ -758,6 +758,12 @@ struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
                 host.onLayout = { [weak self] in self?.updatePanel() }
                 hostingView = host
             }
+            // Attach before measuring `fittingSize` so SwiftUI realizes backing layers
+            // with the window's Retina `backingScaleFactor` rather than detached 1x.
+            if host.superview == nil {
+                wasPresented = true
+                root.addSubview(host, positioned: .above, relativeTo: nil)
+            }
             let width = min(panelWidth, max(0, rootBounds.width - 16))
             let available = max(0, rootBounds.height - 16)
             let height = min(host.fittingSize.height, available)
@@ -768,12 +774,9 @@ struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
                 : (root.isFlipped ? anchorRect.minY - rootBounds.minY : rootBounds.maxY - anchorRect.maxY)
             let clampedTop = min(max(8, top), max(8, rootBounds.height - height - 8))
             let y = root.isFlipped ? rootBounds.minY + clampedTop : rootBounds.maxY - clampedTop - height
-            let frame = NSRect(x: x, y: y, width: width, height: height)
+            let rawFrame = NSRect(x: x, y: y, width: width, height: height)
+            let frame = root.backingAlignedRect(rawFrame, options: .alignAllEdgesNearest)
             if host.frame != frame { host.frame = frame }
-            if host.superview == nil {
-                wasPresented = true
-                root.addSubview(host, positioned: .above, relativeTo: nil)
-            }
             guard self.window === window, window.contentView === root, isPresented,
                   canPresent(window) else { retirePanel(); return }
         }

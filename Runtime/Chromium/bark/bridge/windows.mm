@@ -14,6 +14,10 @@
 
 #include "bark/browser/webauthn/barc_vault_authenticator.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/sessions/tab_restore_service_factory.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/sessions/core/tab_restore_service.h"
+#include "content/public/browser/navigation_entry.h"
 #include "net/base/url_util.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/search_engines/template_url.h"
@@ -424,6 +428,77 @@ int barc_tab_close(int32_t id, int32_t tab_id) {
       tab->GetContents(), TabCloseTypes::CLOSE_USER_GESTURE |
                               TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
   return 1;
+}
+int32_t barc_tab_last_restore_id(int32_t id) {
+  auto* window = Window(id);
+  if (!window || window->GetProfile()->IsOffTheRecord())
+    return 0;
+  auto* service = TabRestoreServiceFactory::GetForProfile(window->GetProfile());
+  if (!service || service->entries().empty())
+    return 0;
+  const auto& front = service->entries().front();
+  if (!front || front->type != sessions::tab_restore::Type::TAB)
+    return 0;
+  return front->id.id();
+}
+int32_t barc_tab_restore_closed(int32_t id, int32_t restore_id, int foreground) {
+  if (navigation_callback_depth || restore_id <= 0)
+    return 0;
+  auto* window = Window(id);
+  if (!window || window->GetProfile()->IsOffTheRecord())
+    return 0;
+  auto* service = TabRestoreServiceFactory::GetForProfile(window->GetProfile());
+  if (!service)
+    return 0;
+  const sessions::tab_restore::Tab* match = nullptr;
+  for (const auto& entry : service->entries()) {
+    if (entry && entry->type == sessions::tab_restore::Type::TAB &&
+        entry->id.id() == restore_id) {
+      match = static_cast<const sessions::tab_restore::Tab*>(entry.get());
+      break;
+    }
+  }
+  if (!match || match->navigations.empty())
+    return 0;
+  const bool present = foreground != 0 && (!barc::IsNativeApplicationMode() ||
+                                           !HasAppLifetime(window));
+  if (present && !barc_window_select(id))
+    return 0;
+  window = Window(id);
+  if (!window)
+    return 0;
+  content::WebContents::CreateParams create_params(window->GetProfile());
+  create_params.initially_hidden = (foreground == 0);
+  auto contents = content::WebContents::Create(create_params);
+  if (!contents)
+    return 0;
+  std::vector<std::unique_ptr<content::NavigationEntry>> entries =
+      sessions::ContentSerializedNavigationBuilder::ToNavigationEntries(
+          match->navigations, window->GetProfile());
+  if (entries.empty())
+    return 0;
+  const int selected = std::clamp(match->current_navigation_index, 0,
+                                  static_cast<int>(entries.size()) - 1);
+  contents->GetController().Restore(selected, content::RestoreType::kRestored,
+                                    &entries);
+  content::WebContents* raw_contents = contents.get();
+  const int add_types = foreground != 0 ? AddTabTypes::ADD_ACTIVE : AddTabTypes::ADD_NONE;
+  window->GetTabStripModel()->AppendWebContents(std::move(contents), add_types != 0);
+  service->RemoveEntryById(SessionID::FromSerializedValue(restore_id));
+  window = Window(id);
+  if (!window)
+    return 0;
+  auto* strip = window->GetTabStripModel();
+  const int index = strip->GetIndexOfWebContents(raw_contents);
+  if (index == TabStripModel::kNoTab)
+    return 0;
+  static_cast<tabs::TabModel*>(strip->GetTabAtIndex(index))->set_barc_app_factory_origin();
+  raw_contents->GetController().LoadIfNecessary();
+  barc::BrowserDiscoveryChanged();
+  const int32_t tab_id = strip->GetTabAtIndex(index)->GetHandle().raw_value();
+  if (present && window->IsSelectedForNativeWindow())
+    window->GetWindow()->Show();
+  return LookupTab(Window(id), tab_id) ? tab_id : 0;
 }
 namespace {
 int TransferTab(int32_t source_id, int32_t tab_id, int32_t destination_id,

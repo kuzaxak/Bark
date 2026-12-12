@@ -62,6 +62,10 @@ struct SidebarAIChat: View {
 
     private let streamingBubbleID = "streaming"
 
+    private var activeMessages: [ChatMessage] {
+        aiService.messages(for: windowState)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Messages area
@@ -70,10 +74,10 @@ struct SidebarAIChat: View {
                     LazyVStack(spacing: 12) {
                         if !aiService.hasApiKey {
                             apiKeyRequiredView
-                        } else if aiService.messages.isEmpty {
+                        } else if activeMessages.isEmpty {
                             emptyStateView
                         } else {
-                            ForEach(aiService.messages) { message in
+                            ForEach(activeMessages) { message in
                                 MessageBubble(message: message)
                                     .id(message.id)
                             }
@@ -94,8 +98,8 @@ struct SidebarAIChat: View {
                 .onChange(of: aiService.streamingText) {
                     proxy.scrollTo(streamingBubbleID, anchor: .bottom)
                 }
-                .onChange(of: aiService.messages.count) { _, _ in
-                    if let last = aiService.messages.last {
+                .onChange(of: activeMessages.count) { _, _ in
+                    if let last = activeMessages.last {
                         withAnimation {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
@@ -140,7 +144,7 @@ struct SidebarAIChat: View {
 
     private var headerView: some View {
         HStack(spacing: 8) {
-            if !aiService.messages.isEmpty {
+            if !activeMessages.isEmpty {
                 Text("Ask \(ProductDisplayName.current)")
                     .font(NookDesign.Font.title)
                     .foregroundStyle(.primary)
@@ -156,7 +160,7 @@ struct SidebarAIChat: View {
                 Button("Clear Messages", systemImage: "trash") {
                     showClearMessagesDialog()
                 }
-                .disabled(aiService.messages.isEmpty)
+                .disabled(activeMessages.isEmpty)
                 Button("Close", systemImage: "xmark") {
                     withAnimation(NookDesign.Motion.standard) {
                         windowState.isSidebarAIChatVisible = false
@@ -450,7 +454,7 @@ struct SidebarAIChat: View {
                                 variant: .primary,
                                 action: {
                                     withAnimation(NookDesign.Motion.standard) {
-                                        aiService.clearMessages()
+                                        aiService.clearMessages(for: windowState)
                                     }
                                     browserManager.dialogManager.closeDialog()
                                 }

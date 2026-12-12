@@ -856,6 +856,12 @@ class BarcSearchRequest : public ProfileObserver,
   ~BarcSearchRequest() override {
     if (service_) service_->RemoveObserver(this);
     if (profile_) profile_->RemoveObserver(this);
+    if (callback_) {
+      auto callback = std::exchange(callback_, nullptr);
+      void* context = context_.get();
+      context_ = nullptr;
+      callback(context, 1, "");
+    }
   }
   void Begin(Profile* profile) {
     if (!profile || !Manager()) { Finish(1); return; }

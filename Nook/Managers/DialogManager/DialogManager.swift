@@ -23,6 +23,12 @@ class DialogManager {
 
     private var tabKeyMonitor: Any?
 
+    isolated deinit {
+        if let monitor = tabKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
     // MARK: - Presentation
 
     func showDialog<Content: View>(_ dialog: Content) {
@@ -57,6 +63,11 @@ class DialogManager {
         guard tabKeyMonitor == nil else { return }
         tabKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == 48 {
+                // Allow Tab navigation inside text editors (e.g. multi-field dialogs & Settings).
+                if let responder = event.window?.firstResponder,
+                   responder is NSTextView || responder is NSTextField {
+                    return event
+                }
                 NSSound.beep()
                 return nil
             }

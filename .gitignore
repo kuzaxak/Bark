@@ -15,8 +15,6 @@ package-lock.json
 ## User settings
 xcuserdata/
 
-# Xcode nonsense
- *.pbxproj
 # macOS garbage
 .DS_Store
 
@@ -115,6 +113,8 @@ DerivedData/
 *.log
 *.profraw
 .superpowers/
+.omc/
+siso_result.json
 
 # Certificates
 *.p12
@@ -141,6 +141,8 @@ docs/*
 !docs/adblocker-architecture.md
 tasks/
 .superpowers/
+.omc/
+siso_result.json
 .playwright-mcp/
 
 # Local maintainer notes

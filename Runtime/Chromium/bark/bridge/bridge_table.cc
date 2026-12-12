@@ -123,6 +123,11 @@ constexpr BarcBridge kBridge = {
     .tab_observe_load_progress = &barc_tab_observe_load_progress,
     .tab_renderer_state = &barc_tab_renderer_state,
     .tab_bind_favicon = &barc_tab_bind_favicon,
+    .tab_last_restore_id = &barc_tab_last_restore_id,
+    .tab_restore_closed = &barc_tab_restore_closed,
+    .tab_lifecycle_state = &barc_tab_lifecycle_state,
+    .tab_set_auto_discardable = &barc_tab_set_auto_discardable,
+    .tab_discard = &barc_tab_discard,
 };
 }  // namespace
 

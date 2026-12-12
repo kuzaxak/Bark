@@ -64,9 +64,38 @@ public struct DeviceState: Codable, Equatable, Sendable {
         return archivedLast.closedAt > closedLast.closedAt ? archivedLast : closedLast
     }
 
+    /// Reopen Closed Tab candidate preferring manually closed tabs in `spaceID`, then any manual
+    /// close, then archived tabs in `spaceID`, then any archived tab.
+    public func newestClosed(preferringSpace spaceID: UUID?) -> ClosedEntry? {
+        if let spaceID, let inSpace = closed.last(where: { $0.section.spaceID == spaceID }) {
+            return inSpace
+        }
+        if let manual = closed.last {
+            return manual
+        }
+        if let spaceID, let archivedInSpace = archived?.last(where: { $0.section.spaceID == spaceID }) {
+            return archivedInSpace
+        }
+        return archived?.last
+    }
+
     public mutating func dropNewestClosed() {
         guard let newest = newestClosed else { return }
         if newest == closed.last { closed.removeLast() } else { archived?.removeLast() }
+    }
+
+    /// Removes the newest matching closed entry from `closed` or `archived`.
+    @discardableResult
+    public mutating func dropClosedEntry(_ entry: ClosedEntry) -> Bool {
+        if let index = closed.lastIndex(of: entry) {
+            closed.remove(at: index)
+            return true
+        }
+        if let index = archived?.lastIndex(of: entry) {
+            archived?.remove(at: index)
+            return true
+        }
+        return false
     }
 
     /// Drops entries holding any of `ids` from both lists. True when something was dropped.

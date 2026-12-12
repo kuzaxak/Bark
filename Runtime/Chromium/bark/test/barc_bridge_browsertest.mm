@@ -11085,11 +11085,50 @@ std::unique_ptr<net::test_server::HttpResponse> VaultForm(
       request.relative_url != "/vault-otp-forms" &&
       request.relative_url != "/vault-username-forms" &&
       request.relative_url != "/vault-github-login" &&
-      request.relative_url != "/vault-github-otp") {
+      request.relative_url != "/vault-github-otp" &&
+      request.relative_url != "/vault-okta-mfa" &&
+      request.relative_url != "/vault-okta-oie" &&
+      request.relative_url != "/vault-standard-login") {
     return nullptr;
   }
   auto response = std::make_unique<net::test_server::BasicHttpResponse>();
   response->set_content_type("text/html");
+  if (request.relative_url == "/vault-okta-mfa") {
+    response->set_content(R"HTML(
+      <form>
+        <div data-se="o-form-input-container" class="o-form-input">
+          <span data-se="o-form-input-answer" class="o-form-input-name-answer o-form-control okta-form-input-field input-fix">
+            <input type="tel" placeholder="" name="answer" id="input40" value="" aria-label="" autocomplete="off">
+          </span>
+        </div>
+      </form>
+      <form>
+        <label>Security code <input id="plain_cvc" name="cvc" maxlength="3"></label>
+      </form>
+      <button id="blur">Leave</button>
+    )HTML");
+    return response;
+  }
+  if (request.relative_url == "/vault-okta-oie") {
+    response->set_content(R"HTML(
+      <form id="step1"><input type="text" name="identifier" id="okta_id" autocomplete="username"></form>
+      <form id="step2"><label>Passcode <input type="password" name="credentials.passcode" id="okta_pw" autocomplete="off"></label></form>
+      <form id="step3"><label>Enter a code <input type="text" name="credentials.passcode" id="okta_oie_otp" autocomplete="off"></label></form>
+      <button id="blur">Leave</button>
+    )HTML");
+    return response;
+  }
+  if (request.relative_url == "/vault-standard-login") {
+    response->set_content(R"HTML(
+      <form id="plain"><input type="email" name="email" id="std_email">
+        <input type="password" name="password" id="std_pw"></form>
+      <form id="ambig"><input id="u1" name="u1" autocomplete="username">
+        <input id="u2" name="u2" autocomplete="username">
+        <input type="password" id="ambig_pw" name="password"></form>
+      <button id="blur">Leave</button>
+    )HTML");
+    return response;
+  }
   if (request.relative_url == "/vault-github-login") {
     response->set_content("<form><input id=username autocomplete=username>"
         "<input id=password type=password autocomplete=current-password></form>");
@@ -11704,6 +11743,90 @@ IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest,
   EXPECT_EQ(url::Origin::Create(otp_url).Serialize(), events.origin);
   ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "", "012345"));
   EXPECT_EQ("012345", content::EvalJs(contents, "app_totp.value"));
+}
+
+IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest,
+                       VaultCommonSitesOktaGitHubAndStandardForms) {
+  MountSelectedHostPage(browser());
+  [NSApp activateIgnoringOtherApps:YES];
+  browser()->GetWindow()->Show();
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(&VaultForm));
+  ASSERT_TRUE(embedded_test_server()->Start());
+  auto* contents = browser()->tab_strip_model()->GetActiveWebContents();
+  const int32_t window = browser()->GetSessionID().id();
+  VaultFocusEvents events;
+  events.observation = barc_tab_observe(window, barc_window_tab_at(window, 0),
+                                       VaultFocusEvents::Tab, &events);
+  ASSERT_NE(0u, events.observation);
+  base::ScopedClosureRunner stop(
+      base::BindOnce([](uint64_t token) { barc_tab_unobserve(token); },
+                     events.observation));
+  ASSERT_EQ(1, barc_tab_observe_vault(events.observation, VaultFocusEvents::Focus));
+
+  // 1. Okta Classic MFA `<input type="tel" name="answer" autocomplete="off">`,
+  // including SPA JS auto-focus followed by a real user click inside the field.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/vault-okta-mfa")));
+  contents->Focus();
+  ASSERT_TRUE(content::ExecJs(contents, "input40.focus()"));
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(0u, events.focus);  // JS focus alone never authorizes autofill.
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "input40");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(1, events.kind);  // BARC_VAULT_ONE_TIME_CODE
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "", "654321"));
+  EXPECT_EQ("654321", content::EvalJs(contents, "input40.value"));
+
+  // Plain CVC ("Security code") without autocomplete=cc-csc must NOT match OTP.
+  content::SimulateMouseClickOrTapElementWithId(contents, "plain_cvc");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(contents, "document.activeElement.id") == "plain_cvc";
+  }));
+  content::RunAllTasksUntilIdle();
+  EXPECT_EQ(0u, events.focus);
+
+  // 2. Okta OIE 3-step: username -> password (named credentials.passcode) -> text TOTP.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/vault-okta-oie")));
+  contents->Focus();
+  content::SimulateMouseClickOrTapElementWithId(contents, "okta_id");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(2, events.kind);  // BARC_VAULT_USERNAME
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "alice@corp.test", ""));
+  EXPECT_EQ("alice@corp.test", content::EvalJs(contents, "okta_id.value"));
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "okta_pw");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(0, events.kind);  // BARC_VAULT_PASSWORD (must not be hijacked as OTP!)
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "alice@corp.test", "s3cr3t!"));
+  EXPECT_EQ("s3cr3t!", content::EvalJs(contents, "okta_pw.value"));
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "okta_oie_otp");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(1, events.kind);  // BARC_VAULT_ONE_TIME_CODE
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "", "778899"));
+  EXPECT_EQ("778899", content::EvalJs(contents, "okta_oie_otp.value"));
+
+  // 3. Standard site `<input type="email" name="email"><input type="password">`
+  // without autocomplete="username" fills BOTH email and password when clicking password,
+  // while an ambiguous 2-username form fills password-only without guessing.
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), embedded_test_server()->GetURL("/vault-standard-login")));
+  contents->Focus();
+  content::SimulateMouseClickOrTapElementWithId(contents, "std_pw");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(0, events.kind);
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "user@example.com", "hunter2"));
+  EXPECT_EQ("user@example.com:hunter2",
+            content::EvalJs(contents, "std_email.value+':'+std_pw.value"));
+
+  content::SimulateMouseClickOrTapElementWithId(contents, "ambig_pw");
+  ASSERT_TRUE(base::test::RunUntil([&] { return events.focus != 0; }));
+  EXPECT_EQ(0, events.kind);
+  ASSERT_EQ(1, barc_tab_fill_vault(events.observation, events.focus, "user@example.com", "pw-only"));
+  EXPECT_EQ("::pw-only",
+            content::EvalJs(contents, "u1.value+':'+u2.value+':'+ambig_pw.value"));
 }
 
 IN_PROC_BROWSER_TEST_F(BarcPawlBrowserTest, VaultFieldCapabilityEndsOnBlurNavigationAndUnobserve) {

@@ -22,3 +22,13 @@ module BarkCloudShare {
   header "BarkCloudShare.h"
   export *
 }
+
+module BarkTabRestore {
+  header "BarkTabRestore.h"
+  export *
+}
+
+module BarkTabLifecycle {
+  header "BarkTabLifecycle.h"
+  export *
+}

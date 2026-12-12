@@ -18,7 +18,7 @@ class KeyboardShortcutManager {
     private let userDefaults: UserDefaults
     private let shortcutsKey = "keyboard.shortcuts"
     private let shortcutsVersionKey = "keyboard.shortcuts.version"
-    private let currentVersion = 19 // 19 moved Zoom In from Cmd++ to Cmd+=; 18 added Open Library (Cmd+Shift+L); 17 gave Cmd+Shift+E to Manage Extensions and listed Open Command Palette, Expand All Folders and Install Extension unbound; 16 matched Add Split View by key position as Ctrl+Shift+=; 15 added Add Split View (Ctrl+Shift+=); 14 added the Developer Mode bar's tools; Increment when adding new shortcuts; 10 added Go to Space 1-9 (Ctrl+1-9) and moved Next/Previous Space to Cmd+Opt+arrows; 11 added Bookmark Tab (Cmd+D); 12 listed the command bar actions unbound; 13 moved the top bar to Cmd+Shift+D and bound Developer Mode to Ctrl+D
+    private let currentVersion = 20 // 20 moved Undo Close Tab from Cmd+Z to Cmd+Shift+T; 19 moved Zoom In from Cmd++ to Cmd+=; 18 added Open Library (Cmd+Shift+L); 17 gave Cmd+Shift+E to Manage Extensions and listed Open Command Palette, Expand All Folders and Install Extension unbound; 16 matched Add Split View by key position as Ctrl+Shift+=; 15 added Add Split View (Ctrl+Shift+=); 14 added the Developer Mode bar's tools; Increment when adding new shortcuts; 10 added Go to Space 1-9 (Ctrl+1-9) and moved Next/Previous Space to Cmd+Opt+arrows; 11 added Bookmark Tab (Cmd+D); 12 listed the command bar actions unbound; 13 moved the top bar to Cmd+Shift+D and bound Developer Mode to Ctrl+D
 
     /// Defaults that changed key: a user still on the old key gets the new one.
     private let movedDefaults: [(action: ShortcutAction, from: KeyCombination, version: Int)] = [
@@ -30,6 +30,7 @@ class KeyboardShortcutManager {
         (.installExtension, KeyCombination(key: "e", modifiers: [.command, .shift]), 17),
         (.manageExtensions, KeyCombination(key: ""), 17),
         (.zoomIn, KeyCombination(key: "+", modifiers: [.command]), 19),
+        (.undoCloseTab, KeyCombination(key: "z", modifiers: [.command]), 20),
     ]
 
     /// Hash-based storage for O(1) lookup: ["cmd+t": KeyboardShortcut]
@@ -159,7 +160,8 @@ class KeyboardShortcutManager {
 
     func hasConflict(keyCombination: KeyCombination, excludingAction: ShortcutAction? = nil) -> ShortcutAction? {
         guard let shortcut = shortcutMap[keyCombination.lookupKey],
-              shortcut.isEnabled else {
+              shortcut.isEnabled,
+              shortcut.action.showsKey(shortcut.keyCombination) else {
             return nil
         }
 
@@ -248,7 +250,7 @@ class KeyboardShortcutManager {
 
         guard let shortcut = KeyCombination.lookupKeys(for: event).lazy.compactMap({ self.shortcutMap[$0] }).first,
               shortcut.isEnabled else {
-            return reopenClosedTabInChromium(for: keyCombination)
+            return false
         }
         
 
@@ -266,13 +268,6 @@ class KeyboardShortcutManager {
         }
 
         executeAction(shortcut.action, isRepeat: event.isARepeat, isControlTab: Self.isControlTab(event))
-        return true
-    }
-
-    /// Handles the standard reopen shortcut when the shortcut table leaves it unbound.
-    private func reopenClosedTabInChromium(for key: KeyCombination) -> Bool {
-        guard browserManager != nil, key == KeyCombination(key: "t", modifiers: [.command, .shift]) else { return false }
-        reopenClosedTab()
         return true
     }
 
@@ -564,7 +559,7 @@ class KeyboardShortcutManager {
 
     deinit {
         if let monitor = eventMonitor {
-            NSEvent.removeMonitor(monitor as! NSObjectProtocol)
+            NSEvent.removeMonitor(monitor)
         }
     }
 }

@@ -36,6 +36,8 @@ extern "C" {
 #define BARC_HAS_RENDERER_STATE 1
 #define BARC_HAS_TAB_FAVICON 1
 #define BARC_HAS_PAWL_MANAGEMENT 1
+#define BARC_HAS_TAB_RESTORE 1
+#define BARC_HAS_TAB_LIFECYCLE 1
 // The actual AppKit application delegate posts this notification on the main
 // thread. The sender is the delegate; userInfo[@"metadata"] is CKShareMetadata.
 #define BARC_HAS_CLOUD_SHARE_ACTIVATION 1
@@ -299,8 +301,33 @@ enum BarcTabEvent {
   // Exact native main-frame denial and its native InfoBar action. URL is the
   // rejected target, never a replacement navigation-state snapshot. Extension
   // errors do not produce either event; the action grants no native exemption.
-  BARC_TAB_NATIVE_BLOCKED = 10, BARC_TAB_CONTINUE_NATIVE_BLOCK = 11
+  BARC_TAB_NATIVE_BLOCKED = 10, BARC_TAB_CONTINUE_NATIVE_BLOCK = 11,
+  // First visually non-empty paint of the primary document, used to dismiss
+  // wake snapshot placeholders without white flash.
+  BARC_TAB_FIRST_VISUALLY_NON_EMPTY_PAINT = 12
 };
+
+enum BarcTabLifecycleStage {
+  BARC_LIFECYCLE_LIVE = 0,
+  BARC_LIFECYCLE_FROZEN = 1,
+  BARC_LIFECYCLE_DISCARDED = 2
+};
+enum BarcTabProtectionFlags {
+  BARC_PROTECT_VISIBLE = 1,
+  BARC_PROTECT_AUDIBLE = 2,
+  BARC_PROTECT_CAPTURE = 4,
+  BARC_PROTECT_PIP = 8,
+  BARC_PROTECT_BODY_WORK = 16,
+  BARC_PROTECT_BEFOREUNLOAD = 32,
+  BARC_PROTECT_DEVTOOLS = 64,
+  BARC_PROTECT_AUTO_DISCARDABLE_OFF = 128
+};
+typedef struct BarcTabLifecycleState {
+  size_t size;
+  int32_t stage;              // BarcTabLifecycleStage.
+  uint32_t protection_flags;  // Bitmask of BarcTabProtectionFlags.
+  int32_t auto_discardable;   // 0 or 1.
+} BarcTabLifecycleState;
 enum BarcTabFlags {
   BARC_TAB_LOADING = 1, BARC_TAB_BACK = 2, BARC_TAB_FORWARD = 4,
   BARC_TAB_RELOAD = 8, BARC_TAB_SAME_DOCUMENT = 16,
@@ -1287,6 +1314,24 @@ struct BarcBridge {
   // bytes with length zero clear the icon. A null callback unbinds.
   int (* _Nonnull tab_bind_favicon)(uint64_t observation,
                                     BarcTabFaviconCallback _Nullable callback);
+
+  // Optional V13 tail: TabRestoreService history preservation & native discard.
+  // Returns the newest TabRestoreService Tab entry SessionID (>0) for `window`'s
+  // regular profile, or 0 for OTR/empty.
+  int32_t (* _Nullable tab_last_restore_id)(int32_t window);
+  // Restores a previously closed TabRestoreService entry (full back/forward
+  // navigation stack) into `window` and returns the new tab_id, or 0 on failure.
+  int32_t (* _Nullable tab_restore_closed)(int32_t window, int32_t restore_id,
+                                           int foreground);
+  // Queries live/frozen/discarded stage and real protection signals for a tab.
+  int (* _Nullable tab_lifecycle_state)(int32_t window, int32_t tab,
+                                        BarcTabLifecycleState* out_state);
+  // Sets explicit Keep-Active (`auto_discardable = 0`) or eligible (`1`).
+  int (* _Nullable tab_set_auto_discardable)(int32_t window, int32_t tab,
+                                             int auto_discardable);
+  // Proactively discards an eligible hidden tab in-place, preserving its
+  // TabInterface and full back/forward history. Returns 1 on discard, 0 if refused.
+  int (* _Nullable tab_discard)(int32_t window, int32_t tab);
 };
 
 #ifdef __cplusplus

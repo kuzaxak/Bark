@@ -67,6 +67,15 @@ public final class TabsController {
     @ObservationIgnored public var nativeLiveFetch: ProfileLiveFetch?
     @ObservationIgnored var nativeLiveRequestOwners: [UUID: () -> Bool] = [:]
     @ObservationIgnored private var archiveTimer: Timer?
+    @ObservationIgnored private var hibernationTimer: Timer?
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var didBecomeActiveObserver: NSObjectProtocol?
+    /// In-memory Chromium TabRestoreService entry IDs keyed by closed item UUID.
+    @ObservationIgnored var closedRestoreIDs: [UUID: Int32] = [:]
+    /// In-memory last-active timestamps for idle hibernation sweeps.
+    @ObservationIgnored var lastActiveAt: [UUID: Date] = [:]
+    /// Tabs the user explicitly excluded from automatic hibernation for this session.
+    public internal(set) var keepAwakeItemIDs: Set<UUID> = []
     /// The tab DevMCP page tools act on, in the Agent space (see `TabsController+Agent.swift`).
     public internal(set) var agentItemID: UUID?
     /// DevMCP tool calls running now; the sidebar's agent row pulses while it is above zero.
@@ -124,6 +133,8 @@ public final class TabsController {
     @ObservationIgnored public var pageTranslation: (() -> PageTranslationSetting)?
     /// AI page translations, one store per profile, beside the tab state.
     @ObservationIgnored public let translationCaches: TranslationCaches
+    /// Compressed disk-backed wake snapshots for inactive/discarded tabs.
+    @ObservationIgnored public let tabSnapshots: TabSnapshotStore
     @ObservationIgnored let siteFavicons: SiteFaviconCache
     /// A page started loading with no window showing it: a link opened in the background.
     @ObservationIgnored public var onPageLoadedInBackground: ((PageSession) -> Void)?
@@ -175,6 +186,7 @@ public final class TabsController {
         self.directory = directory
         siteFavicons = SiteFaviconCache(directory: directory)
         translationCaches = TranslationCaches(directory: directory.deletingLastPathComponent().appendingPathComponent("TranslationCache", isDirectory: true))
+        tabSnapshots = TabSnapshotStore(directory: directory.deletingLastPathComponent().appendingPathComponent("TabSnapshots", isDirectory: true))
         let store = TabStore(directory: directory)
         self.store = store
         let loaded = store.load()
@@ -205,14 +217,37 @@ public final class TabsController {
         if !loaded.migratedSpaceIDs.isEmpty {
             log.info("Merged profiles into \(self.tree.orderedSpaces.count) spaces")
         }
-        NotificationCenter.default.addObserver(forName: appDidBecomeActive, object: nil, queue: .main) { [weak self] _ in
+        didBecomeActiveObserver = NotificationCenter.default.addObserver(forName: appDidBecomeActive, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refreshLiveFolders()
                 self?.archiveStaleTabs()
+                _ = self?.hibernateIdleTabs()
             }
         }
         archiveTimer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.archiveStaleTabs() }
+        }
+        hibernationTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { _ = self?.hibernateIdleTabs() }
+        }
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let critical = pressure.data.contains(.critical)
+                _ = self.hibernateForMemoryPressure(critical: critical)
+            }
+        }
+        pressure.resume()
+        memoryPressureSource = pressure
+    }
+
+    isolated deinit {
+        archiveTimer?.invalidate()
+        hibernationTimer?.invalidate()
+        memoryPressureSource?.cancel()
+        if let observer = didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -557,6 +592,7 @@ public final class TabsController {
             let session = PageSession(
                 itemID: itemID, url: page?.url ?? homeURL, title: page?.title ?? pageTitle,
                 isPrivate: false, controller: self)
+            session.keepAwake = keepAwakeItemIDs.contains(itemID)
             liveSessions[itemID] = session
             session.restorePendingNativeSearch()
             if synced, page == nil {
@@ -839,10 +875,18 @@ public final class TabsController {
         var allAdmitted = true
         for page in pages {
             let holder = nativePageWindow(for: page)
+            let pageProfile = page.profile
+            let itemID = page.itemID
+            let isPrivate = page.isPrivate
             let handoff = handoffs.first { $0.left == page.itemID && $0.window === holder }
                 ?? handoffs.first { $0.left == page.itemID }
             let successor = handoff.flatMap { session(for: $0.successor)?.navigation }
             page.requestNativeRelease(showing: successor) { [weak self] outcome in
+                if outcome == .closed, !isPrivate, let self, let holder, let pageProfile,
+                   let restoreHost = self.nativePageHost as? any NativePageRestoreHost,
+                   let restoreID = restoreHost.lastClosedRestoreID(for: pageProfile, in: holder) {
+                    self.recordClosedRestoreID(restoreID, for: itemID)
+                }
                 allAdmitted = allAdmitted && outcome == .closed
                 remaining -= 1
                 guard remaining == 0, let self else { return }
@@ -1089,7 +1133,10 @@ public final class TabsController {
     /// Stamps tabs as seen at `now`; the next save writes it.
     func markSeen(_ itemIDs: [UUID], at now: Date = Date()) {
         var records = device.lastSeen ?? [:]
-        for id in itemIDs { records[id] = now }
+        for id in itemIDs {
+            records[id] = now
+            lastActiveAt[id] = now
+        }
         device.lastSeen = records
     }
 
@@ -1139,6 +1186,17 @@ public final class TabsController {
         save()
     }
 
+    func recordClosedRestoreID(_ restoreID: Int32, for itemID: UUID) {
+        guard restoreID > 0 else { return }
+        closedRestoreIDs[itemID] = restoreID
+        if closedRestoreIDs.count > DeviceState.closedLimit * 2 {
+            let valid = Set(device.closed.flatMap { $0.items.map(\.id) })
+                .union((device.archived ?? []).flatMap { $0.items.map(\.id) })
+                .union([itemID])
+            closedRestoreIDs = closedRestoreIDs.filter { valid.contains($0.key) }
+        }
+    }
+
     func recordClosed(_ entry: ClosedEntry, archived: Bool = false) {
         // The agent's closed tabs stay out of the person's Reopen Closed Tab.
         if let agent = agentSpaceID, entry.section.spaceID == agent { return }
@@ -1148,7 +1206,12 @@ public final class TabsController {
 
     /// Removes reopen entries holding any of `ids` (items that are back in the tree).
     func dropClosed(containing ids: Set<UUID>) {
+        for id in ids { closedRestoreIDs.removeValue(forKey: id) }
         if device.dropClosed(containing: ids) { save() }
+    }
+
+    func dropClosedEntry(_ entry: ClosedEntry) {
+        if device.dropClosedEntry(entry) { save() }
     }
 
     func dropLastClosed() {

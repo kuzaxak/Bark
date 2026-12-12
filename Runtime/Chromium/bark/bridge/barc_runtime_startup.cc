@@ -388,6 +388,9 @@ bool KeyCommandBelongsToApplication(gfx::NativeWindow window, int command_id) {
   if (!IsNativeApplicationMode() || !IsPageCommand(command_id) || !window) {
     return false;
   }
+  if (auto* host = bark::BarkWindowHost::ForNativeWindow(window)) {
+    return host->IsSelectedPageHidden();
+  }
   auto* view = BrowserView::GetBrowserViewForNativeWindow(window);
   return view && view->browser_widget() &&
          view->browser_widget()->barc_page_hidden();

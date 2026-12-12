@@ -124,11 +124,23 @@ final class PeekManager {
     }
 
     func tabClosed(_ itemID: UUID) {
-        for entry in slots.values where entry.tab == itemID { dismiss(entry) }
+        for entry in slots.values where entry.tab == itemID {
+            dismiss(entry) { [weak self] _ in
+                guard let self else { return }
+                if entry.page.navigation == nil || entry.source == nil || entry.window == nil {
+                    self.remove(entry)
+                }
+            }
+        }
     }
 
     func windowClosed(_ windowID: UUID) {
-        for entry in slots.values where entry.windowID == windowID { dismiss(entry) }
+        for entry in slots.values where entry.windowID == windowID {
+            dismiss(entry)
+            if entry.window == nil || entry.page.navigation == nil {
+                remove(entry)
+            }
+        }
     }
 
     private func dismiss(tab: UUID, window: UUID) {

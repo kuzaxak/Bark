@@ -219,6 +219,8 @@ public final class PageSession: NSObject, Identifiable {
     @ObservationIgnored var nativeRelease: NativePageRelease?
     @ObservationIgnored weak var nativeResourceHost: (any NativePageResourceOwner)?
     @ObservationIgnored var nativeRequestedURL: URL?
+    @ObservationIgnored var nativePendingRestoreID: Int32?
+    @ObservationIgnored public var onFirstVisuallyNonEmptyPaint: (@MainActor () -> Void)?
     @ObservationIgnored var nativePrivatePendingSearch: String?
     @ObservationIgnored var nativeSearchIntent: (id: UUID, query: String, serial: UInt64?)?
     @ObservationIgnored weak var nativePreparationWindow: BrowserWindowState?
@@ -236,6 +238,7 @@ public final class PageSession: NSObject, Identifiable {
     public internal(set) var navigation: (any PageNavigation)? {
         didSet {
             guard oldValue !== navigation else { return }
+            isHibernated = false
             faviconImage = nil
             faviconURL = nil
             loadProgress = nil
@@ -260,6 +263,10 @@ public final class PageSession: NSObject, Identifiable {
         navigation?.stop()
         navigation?.invalidate()
         navigation = page
+        isHibernated = false
+        if keepAwake, let lifecycleHost = controller?.nativePageHost as? any NativePageLifecycleHost {
+            _ = lifecycleHost.setAutoDiscardable(false, for: page)
+        }
         if usesNativePageHost { nativeNavigationPendingStart = false }
         page.onEvent = { [weak self, weak page] event in
             guard let self, let page, self.navigation === page else { return }
@@ -520,6 +527,7 @@ public final class PageSession: NSObject, Identifiable {
         defer { settleStagedNativeSearch() }
         switch event {
         case .started(let newURL):
+            isHibernated = false
             nativeVaultNotice = nil
             #if os(macOS)
             if usesNativePageHost { controller?.vault?.navigationStarted() }
@@ -551,6 +559,7 @@ public final class PageSession: NSObject, Identifiable {
             }
             if usesNativePageHost { controller?.blocker.refreshNetworkPolicy(for: self, navigationStarted: true) }
         case .committed(let newURL, let sameDocument):
+            isHibernated = false
             cancelNativePageTextCapture()
             if !sameDocument { navigationPeekIntent &+= 1 }
             if sameDocument, usesNativePageHost {
@@ -587,6 +596,7 @@ public final class PageSession: NSObject, Identifiable {
             }
             if sameDocument { scheduleNativePageTextCapture(sameDocument: true) }
         case .finished(let newURL, let finalTitle, let isReload):
+            isHibernated = false
             guard !navigationCancelled else { return }
             let finishedNavigation = navigation
             let finishedSerial = nativeNavigationSerial
@@ -672,6 +682,9 @@ public final class PageSession: NSObject, Identifiable {
             }
         case .mediaChanged(let media):
             applyNativeMedia(media)
+        case .firstVisuallyNonEmptyPaint:
+            isHibernated = false
+            onFirstVisuallyNonEmptyPaint?()
         case .titleChanged(let title):
             if !title.isEmpty { updateTitle(title) }
         case .ownerEnded:
@@ -698,6 +711,10 @@ public final class PageSession: NSObject, Identifiable {
     }
 
     public var isUnloaded: Bool { navigation == nil }
+    /// True when Chromium natively discarded this tab's renderer while keeping its `TabInterface` and history.
+    public internal(set) var isHibernated: Bool = false
+    /// True when the user excluded this tab from automatic hibernation for the current session.
+    public internal(set) var keepAwake: Bool = false
 
     /// Drop cached history documents, preserving history and the current live page.
     /// Returns acceptance, not a cached-entry count or reclaimed-memory claim.

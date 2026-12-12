@@ -99,7 +99,7 @@ class BarkWindowHost::PageWatch {
                     object:page
                      queue:nil
                 usingBlock:^(NSNotification*) {
-                  host->OnSelectedPageChanged();
+                  host->OnSelectedPageBoundsChanged();
                 }];
   }
   ~PageWatch() { [NSNotificationCenter.defaultCenter removeObserver:observer_]; }
@@ -405,6 +405,7 @@ BarkWindowHost::~BarkWindowHost() {
     widget_->SetNativeWindowProperty(kBarkWindowHostKey, nullptr);
   }
   widget_.reset();
+  barc::ForgetAppLifetimeGroup(physical_group_);
 }
 
 bool BarkWindowHost::AddClient(BarkBrowserWindow* client) {
@@ -737,6 +738,16 @@ void BarkWindowHost::FocusSelectedPage() {
                 : nullptr;
   if (IsPageMounted(contents)) {
     contents->Focus();
+  }
+}
+
+void BarkWindowHost::OnSelectedPageBoundsChanged() {
+  if (closing_) {
+    return;
+  }
+  UpdateAnchors();
+  if (selected_) {
+    selected_->OnHostBoundsChanged();
   }
 }
 

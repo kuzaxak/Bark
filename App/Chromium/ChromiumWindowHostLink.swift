@@ -76,6 +76,8 @@ final class ChromiumPageSlot {
     let container = FlippedView()
     weak var view: NSView?
     private var crashCard: ChromiumCrashedPage?
+    private var wakeSnapshotView: NSImageView?
+    private var wakeSnapshotDismissal: Task<Void, Never>?
     private let reload: () -> Void
     private var empty: NSView?
 
@@ -140,9 +142,56 @@ final class ChromiumPageSlot {
         return isCurrent()
     }
 
+    func showWakeSnapshot(_ image: NSImage, maxDuration: Duration = .milliseconds(1200)) {
+        wakeSnapshotDismissal?.cancel()
+        let snapshotView: NSImageView
+        if let existing = wakeSnapshotView {
+            snapshotView = existing
+        } else {
+            let view = NSImageView(frame: container.bounds)
+            view.imageScaling = .scaleProportionallyUpOrDown
+            view.imageAlignment = .alignTop
+            view.autoresizingMask = [.width, .height]
+            view.wantsLayer = true
+            view.layer?.masksToBounds = true
+            if let crashCard {
+                container.addSubview(view, positioned: .below, relativeTo: crashCard)
+            } else {
+                container.addSubview(view)
+            }
+            wakeSnapshotView = view
+            snapshotView = view
+        }
+        snapshotView.alphaValue = 1
+        snapshotView.image = image
+        snapshotView.frame = container.bounds
+        wakeSnapshotDismissal = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: maxDuration) } catch { return }
+            self?.dismissWakeSnapshot(animated: true)
+        }
+    }
+
+    func dismissWakeSnapshot(animated: Bool = true) {
+        wakeSnapshotDismissal?.cancel()
+        wakeSnapshotDismissal = nil
+        guard let snapshotView = wakeSnapshotView else { return }
+        wakeSnapshotView = nil
+        if animated {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.12
+                snapshotView.animator().alphaValue = 0
+            }, completionHandler: {
+                MainActor.assumeIsolated { snapshotView.removeFromSuperview() }
+            })
+        } else {
+            snapshotView.removeFromSuperview()
+        }
+    }
+
     /// Autoresizing rounds a fractional container size; the page takes it exactly.
     func fillContainer() {
         heldView?.frame = container.bounds
+        wakeSnapshotView?.frame = container.bounds
         crashCard?.frame = container.bounds
         empty?.frame = container.bounds
     }

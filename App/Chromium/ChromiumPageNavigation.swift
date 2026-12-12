@@ -3,6 +3,7 @@ import BarcChromium
 internal import BarkLoadProgress
 internal import BarkRendererState
 internal import BarkTabFavicon
+internal import BarkTabLifecycle
 internal import BarkPasswordProvider
 import Darwin
 import Foundation
@@ -49,6 +50,8 @@ final class ChromiumPageNavigation: PageNavigation {
     private var faviconDocumentURL: URL?
     private var thumbnailRequest: (id: UInt64, generation: UInt64, window: Int32, limit: Int,
                                    completion: @MainActor (Data?) -> Void)?
+    private var screenshotRequest: (id: UInt64, generation: UInt64, window: Int32, limit: Int,
+                                    completion: @MainActor (Data?) -> Void)?
     private var nextFileRequest: UInt64 = 0
     private var fileRequests: [UInt64: (window: Int32, directory: URL, completion: (Result<ChromiumDownloadedFile, Error>) -> Void)] = [:]
     private var nextSiteDataRequest: UInt64 = 0
@@ -376,6 +379,25 @@ final class ChromiumPageNavigation: PageNavigation {
         pending?.completion(nil)
     }
 
+    private func receivedScreenshot(token: UInt64, request: UInt64,
+                                    bytes: UnsafePointer<UInt8>?, count: Int) {
+        guard token == observation, let pending = screenshotRequest, pending.id == request else { return }
+        screenshotRequest = nil
+        guard !invalidated, !isClosed, pending.generation == thumbnailGeneration,
+              pending.window == window, let bytes, count > 0, count <= pending.limit else {
+            pending.completion(nil)
+            return
+        }
+        pending.completion(Data(bytes: bytes, count: count))
+    }
+
+    private func cancelScreenshot() {
+        let pending = screenshotRequest
+        screenshotRequest = nil
+        if let pending { _ = bridge.tab_cancel_capture(observation, pending.id) }
+        pending?.completion(nil)
+    }
+
     private final class ScreenshotRequest {
         var id: UInt64?
     }
@@ -391,14 +413,14 @@ final class ChromiumPageNavigation: PageNavigation {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 guard !invalidated, !isClosed, observation != 0, window > 0,
-                      thumbnailRequest == nil, nextThumbnailRequest != UInt64.max else {
+                      screenshotRequest == nil, nextThumbnailRequest != UInt64.max else {
                     continuation.resume(throwing: ChromiumNavigationError.screenshotUnavailable)
                     return
                 }
                 nextThumbnailRequest += 1
                 let id = nextThumbnailRequest
                 request.id = id
-                thumbnailRequest = (id, thumbnailGeneration, window, 8_388_608, { bytes in
+                screenshotRequest = (id, thumbnailGeneration, window, 8_388_608, { bytes in
                     if let bytes { continuation.resume(returning: bytes) }
                     else { continuation.resume(throwing: ChromiumNavigationError.screenshotUnavailable) }
                 })
@@ -406,15 +428,15 @@ final class ChromiumPageNavigation: PageNavigation {
                     MainActor.assumeIsolated {
                         guard let pointer else { return }
                         let context = Unmanaged<CallbackContext>.fromOpaque(pointer).takeUnretainedValue()
-                        context.owner?.receivedThumbnail(token: token, request: request, bytes: bytes, count: count)
+                        context.owner?.receivedScreenshot(token: token, request: request, bytes: bytes, count: count)
                     }
                 }) == 1
-                if !accepted, thumbnailRequest?.id == id { cancelThumbnail() }
+                if !accepted, screenshotRequest?.id == id { cancelScreenshot() }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self, let id = request.id, self.thumbnailRequest?.id == id else { return }
-                self.cancelThumbnail()
+                guard let self, let id = request.id, self.screenshotRequest?.id == id else { return }
+                self.cancelScreenshot()
             }
         }
         try Task.checkCancellation()
@@ -822,6 +844,7 @@ final class ChromiumPageNavigation: PageNavigation {
         state.faviconPNG = nil
         state.faviconURL = nil
         cancelThumbnail()
+        cancelScreenshot()
         cancelSiteData()
         cancelStyle()
         cancelTranslation()
@@ -872,6 +895,7 @@ final class ChromiumPageNavigation: PageNavigation {
             cancelFileDownloads()
             pendingPeekRequest = 0
             cancelThumbnail()
+            cancelScreenshot()
             cancelSiteData()
             cancelStyle()
             onNativeOwnerChanged?(window)
@@ -947,6 +971,10 @@ final class ChromiumPageNavigation: PageNavigation {
             onNativeCloseOutcome?(.cancelled)
             return
         }
+        if Int32(event.rawValue) == Int32(BARK_TAB_EVENT_FIRST_VISUALLY_NON_EMPTY_PAINT) {
+            onEvent?(.firstVisuallyNonEmptyPaint)
+            return
+        }
         if event == BARC_TAB_CLOSED { // The engine has already ended observation.
             observation = 0
             isClosed = true
@@ -1013,7 +1041,10 @@ final class ChromiumPageNavigation: PageNavigation {
             onStateChanged?(snapshot)
         }
         guard !invalidated else { return }
-        if event == BARC_TAB_STARTED || event == BARC_TAB_COMMITTED { cancelThumbnail() }
+        if event == BARC_TAB_STARTED || event == BARC_TAB_COMMITTED {
+            cancelThumbnail()
+            cancelScreenshot()
+        }
         if event == BARC_TAB_COMMITTED && !sameDocument { cancelStyle(); cancelTranslation() }
         guard !invalidated else { return }
         switch event {

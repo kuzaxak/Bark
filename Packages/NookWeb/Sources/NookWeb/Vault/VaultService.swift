@@ -421,6 +421,7 @@ private final class NativeVaultAttachment {
         guard !stopped, passkeyGeneration == generation, passkey?.token == request.token,
               let service, service.isConnected, let page, let session,
               !session.isAgentPage, !session.nativeIsEnding,
+              !(request.operation == 1 && (session.isPrivate || session.profile?.isEphemeral == true)),
               session.navigation === page as AnyObject,
               session.profile?.id == page.vaultProfileID, page.vaultProfileID != nil,
               let view = request.view, let window = request.window,
@@ -862,6 +863,8 @@ private final class NativeVaultAttachment {
         if admitted, let chosen = reply.chosen, let profile = page.vaultProfileID?.uuidString {
             session?.nativeVaultChoice = NativeVaultChoice(origin: focus.origin, profile: profile, loginID: chosen,
                                                            filled: NativeVaultChoice.fills(focus.field))
+        } else if admitted, reply.chosen == nil {
+            session?.nativeVaultChoice?.filled.formUnion(NativeVaultChoice.fills(focus.field))
         }
         if self.generation == generation { cancel(showRetry: !admitted) }
     }
@@ -993,7 +996,8 @@ private final class NativeVaultAttachment {
                         case .code(let id) where focus.field == .code:
                             self.requestingSecret = true
                             let (reply, peer) = try await service.sendForFill(VaultCode(id: id, origin: focus.origin, profile: profile))
-                            self.receiveAuthorizedFill(username: "", secret: reply.code, lifetime: .seconds(reply.remaining),
+                            let lifetime: Duration = .seconds(max(reply.remaining, 1))
+                            self.receiveAuthorizedFill(username: "", secret: reply.code, lifetime: lifetime,
                                                        chosen: reused == nil ? id : nil, peer: peer, focus: focus, generation: generation)
                         default: self.cancel()
                         }
@@ -1001,7 +1005,6 @@ private final class NativeVaultAttachment {
                 }
             }
             if let reused {
-                self.session?.nativeVaultChoice?.filled.formUnion(NativeVaultChoice.fills(focus.field))
                 select(.selected(reused))
                 return
             }

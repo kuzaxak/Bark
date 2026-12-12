@@ -192,7 +192,11 @@ final class ChromiumAppMenu: NSObject {
     private func top(_ title: String, _ entries: [(String, Command)]) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let menu = NSMenu(title: title)
-        for entry in entries { menu.addItem(make(entry.0, entry.1)) }
+        for entry in entries {
+            let subitem = make(entry.0, entry.1)
+            routedItems[entry.1] = subitem
+            menu.addItem(subitem)
+        }
         item.submenu = menu
         return item
     }

@@ -315,12 +315,18 @@ public enum NookDesign {
 private struct NookElevationModifier: ViewModifier {
     let level: NookDesign.Elevation
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .shadow(color: .black.opacity(level == .floating ? 0.16 : 0), radius: level == .floating ? 32 : 0, y: level == .floating ? 12 : 0)
+        switch level {
+        case .floating:
+            content.shadow(color: .black.opacity(0.16), radius: 32, y: 12)
+        case .raised:
             // Raised only. A 2pt shadow hugs the shape and reads as a dark stroke, which a
             // floating card does not want: `nookFloatingSurface` draws its own hairline.
-            .shadow(color: .black.opacity(level == .raised ? 0.05 : 0), radius: level == .raised ? 2 : 0, y: level == .raised ? 1 : 0)
+            content.shadow(color: .black.opacity(0.05), radius: 2, y: 1)
+        case .flat:
+            content
+        }
     }
 }
 

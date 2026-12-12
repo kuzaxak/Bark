@@ -238,11 +238,17 @@ public final class HistoryManager {
         let index = index
         let profile = profile ?? currentProfileId
         guard includesUnassigned || profile != nil else { return }
-        let key = url.absoluteString
+        let cleaned = HistoryIndex.cleanURL(url).absoluteString
+        let raw = url.absoluteString
         enqueue { store in
-            await store.delete(url: key, profile: profile)
-            await index?.delete(url: key, profile: profile)
-            await pageText?.delete(url: key, profile: profile)
+            await store.delete(url: cleaned, profile: profile)
+            await index?.delete(url: cleaned, profile: profile)
+            await pageText?.delete(url: cleaned, profile: profile)
+            if raw != cleaned {
+                await store.delete(url: raw, profile: profile)
+                await index?.delete(url: raw, profile: profile)
+                await pageText?.delete(url: raw, profile: profile)
+            }
         }
     }
 
@@ -250,15 +256,19 @@ public final class HistoryManager {
 
     /// Pages matching every word of `query` as a prefix, ranked by frecency, match quality,
     /// open tabs (`isOpen`) and past picks. Nil when the index is unavailable.
-    public func searchIndex(query: String, limit: Int, profile: UUID? = nil, isOpen: @escaping (String) -> Bool) async -> [HistoryEntry]? {
+    public func searchIndex(query: String, limit: Int, profile: UUID? = nil, isOpen: @escaping @Sendable (String) -> Bool) async -> [HistoryEntry]? {
         guard let index else { return nil }
         let profile = profile ?? currentProfileId
         guard includesUnassigned || profile != nil else { return [] }
+        let stops = wordStops
         await pendingWrite?.value
         guard !Task.isCancelled, let rows = await index.search(query, profile: profile) else { return nil }
         let picks = await index.picks(profile: profile)
-        return HistoryIndex.rank(rows, query: query, stops: wordStops, isOpen: isOpen, picks: picks)
-            .prefix(limit).map(HistoryEntry.init(indexed:))
+        guard !Task.isCancelled else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            HistoryIndex.rank(rows, query: query, stops: stops, isOpen: isOpen, picks: picks)
+                .prefix(limit).map(HistoryEntry.init(indexed:))
+        }.value
     }
 
     /// Index rows matching `query`, highest key first, before ranking. Nil when the index is unavailable.

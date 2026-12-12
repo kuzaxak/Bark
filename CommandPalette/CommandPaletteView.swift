@@ -211,7 +211,7 @@ struct CommandPaletteView: View {
     /// The field's text while empty, which Add Split View's empty pane shows too.
     static let placeholder = "Search or enter URL..."
 
-    let commandPaletteWidth: CGFloat = 765
+    let commandPaletteWidth: CGFloat = 766
     let commandPaletteHorizontalPadding: CGFloat = 10
     
     /// Active window width
@@ -278,7 +278,6 @@ struct CommandPaletteView: View {
         }
         .allowsHitTesting(isVisible)
         .opacity(isVisible ? 1.0 : 0.0)
-        .onModifierKeysChanged(mask: .command) { _, keys in commandHeld = keys.contains(.command) }
         .onChange(of: presentation, initial: true) { previous, current in
             if current != .closed {
                 pickedTabFocus = nil
@@ -502,12 +501,12 @@ struct CommandPaletteView: View {
         .frame(maxWidth: .infinity)
         .frame(width: barWidth)
         .nookFloatingSurface(in: NookDesign.Radius.shape(NookDesign.Radius.xxl))
-        // Arc's glow: grey that fades out a short way past the bar, not over the window.
+        // Arc's glow: grey that fades out a short way past the bar, rendered as a background shadow
+        // rather than an overflowing `.blur` layer so the card's text stays at full Retina density.
         .background {
             NookDesign.Radius.shape(NookDesign.Radius.xxl)
-                .fill(NookDesign.Surface.paletteHalo)
-                .padding(-NookDesign.Spacing.xxxl * 2)
-                .blur(radius: NookDesign.Spacing.xxxl * 2)
+                .fill(NookDesign.Surface.raised)
+                .shadow(color: NookDesign.Surface.paletteHalo, radius: NookDesign.Spacing.xxxl)
                 .allowsHitTesting(false)
         }
         .animation(
@@ -564,7 +563,7 @@ struct CommandPaletteView: View {
                             withAnimation(NookDesign.Motion.quick) {
                                 if hovering {
                                     hoveredIndex = index
-                                } else {
+                                } else if hoveredIndex == index {
                                     hoveredIndex = nil
                                 }
                             }

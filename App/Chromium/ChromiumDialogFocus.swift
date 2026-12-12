@@ -16,6 +16,10 @@ final class ChromiumDialogFocus {
     private var responderObservation: NSKeyValueObservation?
     private var resignObserver: NSObjectProtocol?
 
+    deinit {
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+    }
+
     func take(in window: NSWindow?) {
         guard let window else { return }
         giveBack()
@@ -41,7 +45,7 @@ final class ChromiumDialogFocus {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         defer { window = nil; previous = nil; dialogKeys = nil; caret = nil }
-        guard let window, window.firstResponder === window else { return }
+        guard let window, window.firstResponder === window || window.firstResponder == nil else { return }
         if let previous, (previous as? NSView)?.window === window {
             window.makeFirstResponder(previous)
         } else {

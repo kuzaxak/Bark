@@ -32,7 +32,7 @@ public enum KagiSession {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard trimmed.contains("://") else { return trimmed.contains(" ") ? nil : trimmed }
-        let token = URLComponents(string: trimmed)?.queryItems?.first { $0.name == "token" }?.value
+        let token = URLComponents(string: trimmed)?.queryItems?.first { $0.name.caseInsensitiveCompare("token") == .orderedSame }?.value
         return token?.isEmpty == false ? token : nil
     }
 
@@ -48,8 +48,9 @@ public enum KagiSession {
     public static func withoutToken(_ url: URL) -> URL {
         guard let host = url.host?.lowercased(), host == "kagi.com" || host.hasSuffix(".kagi.com"),
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let items = components.percentEncodedQueryItems, items.contains(where: { $0.name == "token" }) else { return url }
-        let kept = items.filter { $0.name != "token" }
+              let items = components.percentEncodedQueryItems,
+              items.contains(where: { $0.name.caseInsensitiveCompare("token") == .orderedSame }) else { return url }
+        let kept = items.filter { $0.name.caseInsensitiveCompare("token") != .orderedSame }
         components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
         return components.url ?? url
     }

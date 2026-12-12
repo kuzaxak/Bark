@@ -203,7 +203,7 @@ private struct PinnedTile: View {
                 tabURL: url,
                 tabIcon: ItemFavicon(item: item),
                 isActive: tabs.selectedItemID(in: windowState) == item.id,
-                isUnloaded: session?.isUnloaded ?? true,
+                isUnloaded: (session?.isUnloaded ?? true) || (session?.isHibernated == true),
                 hasLeftPinnedURL: tabs.hasLeftHome(item.id),
                 onResetToPinnedURL: { tabs.resetToHome(item.id) },
                 colors: tileColors,

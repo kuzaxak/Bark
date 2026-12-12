@@ -100,6 +100,11 @@
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/performance_manager/public/features.h"
+#include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/performance_manager.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
@@ -187,13 +192,45 @@ bool IsVaultCodeInput(const autofill::AutofillField& field) {
           field.html_type() == autofill::HtmlFieldType::kOneTimeCode);
 }
 
+bool HasLikelyCodePhrase(std::u16string_view text) {
+  if (text.empty()) return false;
+  const std::string lower = base::ToLowerASCII(base::UTF16ToUTF8(text));
+  static constexpr std::string_view kPhrases[] = {
+      "enter code", "enter a code", "enter the code", "6-digit", "six-digit",
+      "passcode", "verification code", "authenticator", "two-step", "2-step",
+      "one-time", "one time", "verify code", "mfa code", "2fa code",
+  };
+  for (std::string_view phrase : kPhrases) {
+    if (lower.find(phrase) != std::string::npos) return true;
+  }
+  return false;
+}
+
 bool HasVaultCodeHint(const autofill::AutofillField& field) {
   using password_manager::util::IsLikelyOtp;
-  return field.html_type() == autofill::HtmlFieldType::kOneTimeCode ||
-         field.Type().GetTypes().contains(autofill::ONE_TIME_CODE) ||
-         IsLikelyOtp(field.name_attribute(), field.id_attribute(), {}) ||
-         IsLikelyOtp(field.label(), field.aria_label(), {}) ||
-         IsLikelyOtp(field.placeholder(), {}, {});
+  // Okta Classic MFA renders `<input type="tel" name="answer" autocomplete="off">`,
+  // and Okta OIE TOTP renders `<input type="text" name="credentials.passcode">`.
+  if (field.form_control_type() == autofill::FormControlType::kInputTelephone &&
+      base::EqualsCaseInsensitiveASCII(field.name_attribute(), "answer")) {
+    return true;
+  }
+  if (!field.IsPasswordInputElement() &&
+      base::EqualsCaseInsensitiveASCII(field.name_attribute(), "credentials.passcode")) {
+    return true;
+  }
+  const bool explicit_otp =
+      field.html_type() == autofill::HtmlFieldType::kOneTimeCode ||
+      field.Type().GetTypes().contains(autofill::ONE_TIME_CODE) ||
+      IsLikelyOtp(field.name_attribute(), field.id_attribute(), {}) ||
+      IsLikelyOtp(field.label(), field.aria_label(), {}) ||
+      IsLikelyOtp(field.placeholder(), field.aria_description(), {});
+  if (explicit_otp || field.IsPasswordInputElement()) {
+    return explicit_otp;
+  }
+  return HasLikelyCodePhrase(field.label()) ||
+         HasLikelyCodePhrase(field.aria_label()) ||
+         HasLikelyCodePhrase(field.aria_description()) ||
+         HasLikelyCodePhrase(field.placeholder());
 }
 
 VaultCodeFields CodeFieldsFor(const autofill::FormStructure& form,
@@ -514,7 +551,8 @@ class TabObservation : public content::WebContentsObserver,
       std::string arguments,base::OnceCallback<void(std::optional<std::string>)> reply) {
     auto* tab = tab_.Get(); auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
     auto* widget = MountedVaultWidget();
-    if (!vault_passkey_callback_ || !frame || !widget ||
+    if (!vault_passkey_callback_ || !frame || !owner || !widget ||
+        (operation == BARC_PASSKEY_REGISTER && owner->GetProfile()->IsOffTheRecord()) ||
         vault_passkey_ || !frame->IsActive() ||
         content::WebContents::FromRenderFrameHost(frame) != web_contents()) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostNonNestableTask(FROM_HERE,
@@ -542,6 +580,8 @@ class TabObservation : public content::WebContentsObserver,
   // An exact Blink input-driven focus change can precede Autofill parsing.
   // Document identity also prevents a same-origin replacement borrowing it.
   std::optional<content::GlobalDOMNodeId> pending_vault_focus_;
+  uint64_t vault_mouse_down_seq_ = 0;
+  uint64_t vault_script_focus_seq_ = 0;
   autofill::KeyPressHandlerRegistration vault_keys_;
 
   struct VaultFocus {
@@ -703,10 +743,13 @@ class TabObservation : public content::WebContentsObserver,
     ClearVaultFocus();
     ObserveVaultKeys();
     using Focus = blink::mojom::FocusType;
-    if (!vault_callback_ || !MountedVaultWidget() ||
-        (details.focus_type != Focus::kMouse &&
-         details.focus_type != Focus::kForward &&
-         details.focus_type != Focus::kBackward)) return;
+    if (details.focus_type != Focus::kMouse &&
+        details.focus_type != Focus::kForward &&
+        details.focus_type != Focus::kBackward) {
+      vault_script_focus_seq_ = vault_mouse_down_seq_;
+      return;
+    }
+    if (!vault_callback_ || !MountedVaultWidget()) return;
     auto* view = web_contents()->GetRenderWidgetHostView();
     auto* frame = details.global_dom_node_id.document.AsRenderFrameHostIfValid();
     if (!view || !view->HasFocus() || !frame ||
@@ -730,12 +773,27 @@ class TabObservation : public content::WebContentsObserver,
   }
   void OnAfterFocusOnFormField(autofill::AutofillManager& manager,
       autofill::FormGlobalId form, autofill::FieldGlobalId field) override {
-    if (!pending_vault_focus_) return;
-    auto* frame = pending_vault_focus_->document.AsRenderFrameHostIfValid();
-    if (frame && frame->GetFocusedDOMNodeId() ==
-                     pending_vault_focus_->target_element_dom_id &&
-        VaultFieldId(frame) == field)
+    if (pending_vault_focus_) {
+      auto* frame = pending_vault_focus_->document.AsRenderFrameHostIfValid();
+      if (frame && frame->GetFocusedDOMNodeId() ==
+                       pending_vault_focus_->target_element_dom_id &&
+          VaultFieldId(frame) == field) {
+        AdmitVaultFieldGesture(manager, form, field);
+      }
+      return;
+    }
+    // SPAs (e.g. Okta Sign-In Widget) often auto-focus an MFA field via JS
+    // (`Focus::kScript`), so clicking inside the already-focused field does not
+    // fire a new `OnFocusChangedInPage`. Require a fresh mousedown strictly
+    // after the last script-driven focus so script-redirected clicks (like
+    // `u.onfocus = () => p.focus()`) are still rejected.
+    if (!vault_callback_ || !MountedVaultWidget() ||
+        vault_mouse_down_seq_ <= vault_script_focus_seq_) return;
+    auto* frame = web_contents() ? web_contents()->GetFocusedFrame() : nullptr;
+    if (frame && frame->HasTransientUserActivation() &&
+        VaultFieldId(frame) == field) {
       AdmitVaultFieldGesture(manager, form, field);
+    }
   }
   void TryAdmitPendingVaultFocus() {
     if (!pending_vault_focus_) return;
@@ -818,6 +876,9 @@ class TabObservation : public content::WebContentsObserver,
     auto hold = shared_from_this();
     ClearVaultFocus();
     if (!vault_callback_ || !active_ || closing_ || discovery_stopped) return;
+    auto* tab = tab_.Get();
+    auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
+    if (!owner) return;
     auto* cache_frame = static_cast<autofill::ContentAutofillDriver&>(manager.driver()).render_frame_host();
     auto* factory = autofill::ContentAutofillDriverFactory::FromWebContents(web_contents());
     content::RenderFrameHost* frame = nullptr;
@@ -842,16 +903,37 @@ class TabObservation : public content::WebContentsObserver,
       password = sign_in->password;
     } else if (code_fields.empty()) {
       password = field_id.renderer_id;
+      int explicit_usernames = 0;
       for (const auto& field : pair.form_structure->fields()) {
         if (field->host_frame() == field_id.frame_token && field->is_focusable() &&
             (field->Type().GetTypes().contains(autofill::USERNAME) || field->autocomplete_attribute() == "username")) {
-          if (username) return; // Ambiguous form never selects a username by guess.
-          username = field->renderer_id();
+          ++explicit_usernames;
+          username = explicit_usernames == 1 ? field->renderer_id() : autofill::FieldRendererId();
+        }
+      }
+      // If no explicit username attribute/type exists (e.g. `<input type="email" name="email">`
+      // or Okta Classic `<input type="text" name="username" autocomplete="off">`), fall back to
+      // Chromium PasswordManager's parsed username pairing.
+      if (explicit_usernames == 0) {
+        if (auto* pwd_driver = password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(frame)) {
+          auto* pwd_manager = pwd_driver->GetPasswordManager();
+          auto* cache = pwd_manager ? pwd_manager->GetPasswordFormCache() : nullptr;
+          const auto* parsed = cache ? cache->GetPasswordForm(pwd_driver, password) : nullptr;
+          if (parsed && parsed->HasUsernameElement() && !parsed->HasNewPasswordElement() &&
+              parsed->password_element_renderer_id == password) {
+            for (const auto& field : pair.form_structure->fields()) {
+              if (field->host_frame() == field_id.frame_token &&
+                  field->renderer_id() == parsed->username_element_renderer_id &&
+                  !field->IsPasswordInputElement() && field->is_focusable() &&
+                  field->is_visible() && field->is_enabled() && !field->is_readonly()) {
+                username = field->renderer_id();
+                break;
+              }
+            }
+          }
         }
       }
     }
-    auto* tab = tab_.Get();
-    auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
     auto* widget = MountedVaultWidget();
     if (!widget) return;
     CHECK_NE(vault_serial_, UINT64_MAX);
@@ -2202,8 +2284,15 @@ class TabObservation : public content::WebContentsObserver,
   void DidGetUserInteraction(const blink::WebInputEvent& event) override {
     const int modifiers = blink::WebInputEvent::kAltKey | blink::WebInputEvent::kShiftKey |
         blink::WebInputEvent::kMetaKey | blink::WebInputEvent::kControlKey;
+    if (event.GetType() == blink::WebInputEvent::Type::kMouseDown) {
+      ++vault_mouse_down_seq_;
+    }
     option_click_ = event.GetType() == blink::WebInputEvent::Type::kMouseDown &&
         (event.GetModifiers() & modifiers) == blink::WebInputEvent::kAltKey;
+  }
+  void DidFirstVisuallyNonEmptyPaint() override {
+    auto keep_alive = shared_from_this();
+    Emit(BARC_TAB_FIRST_VISUALLY_NON_EMPTY_PAINT);
   }
   void DidFinishNavigation(content::NavigationHandle* handle) override {
     auto keep_alive = shared_from_this();
@@ -2752,6 +2841,103 @@ int barc_tab_renderer_state(int32_t window, int32_t tab_id, int32_t* pid,
 #endif
 }
 
+int barc_tab_lifecycle_state(int32_t window, int32_t tab_id,
+                             BarcTabLifecycleState* out_state) {
+  if (!IsSized(out_state))
+    return 0;
+  auto* owner = Window(window);
+  if (!owner || !bark::BarkWindowHost::ForBrowser(owner))
+    return 0;
+  auto* tab = LookupTab(owner, tab_id);
+  auto* contents = tab ? tab->GetContents() : nullptr;
+  if (!contents || contents->IsBeingDestroyed() ||
+      contents->GetBrowserContext() != owner->GetProfile())
+    return 0;
+  BarcTabLifecycleState state = {};
+  state.size = out_state->size;
+  auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(contents);
+  const bool auto_discardable = !unit || unit->IsAutoDiscardable();
+  state.auto_discardable = auto_discardable ? 1 : 0;
+  if (contents->WasDiscarded() || (unit && unit->GetTabState() == ::mojom::LifecycleUnitState::DISCARDED)) {
+    state.stage = BARC_LIFECYCLE_DISCARDED;
+  } else if (unit && unit->GetTabState() == ::mojom::LifecycleUnitState::FROZEN) {
+    state.stage = BARC_LIFECYCLE_FROZEN;
+  } else {
+    state.stage = BARC_LIFECYCLE_LIVE;
+  }
+  uint32_t flags = 0;
+  if (contents->GetVisibility() == content::Visibility::VISIBLE ||
+      contents->IsBeingVisiblyCaptured()) {
+    flags |= BARC_PROTECT_VISIBLE;
+  }
+  if (contents->IsCurrentlyAudible()) {
+    flags |= BARC_PROTECT_AUDIBLE;
+  }
+  if (contents->HasPictureInPictureVideo() || contents->HasPictureInPictureDocument()) {
+    flags |= BARC_PROTECT_PIP;
+  }
+  if (contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    flags |= BARC_PROTECT_BEFOREUNLOAD;
+  }
+  if (DevToolsWindow::GetInstanceForInspectedWebContents(contents)) {
+    flags |= BARC_PROTECT_DEVTOOLS;
+  }
+  if (!auto_discardable) {
+    flags |= BARC_PROTECT_AUTO_DISCARDABLE_OFF;
+  }
+  if (auto node = performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(contents)) {
+    if (auto* live = performance_manager::PageLiveStateDecorator::Data::FromPageNode(node.get())) {
+      if (live->IsCapturingVideo() || live->IsCapturingAudio() ||
+          live->IsCapturingWindow() || live->IsCapturingDisplay() ||
+          live->IsBeingMirrored() || live->IsConnectedToUSBDevice() ||
+          live->IsConnectedToBluetoothDevice() || live->IsConnectedToHidDevice() ||
+          live->IsConnectedToSerialPort()) {
+        flags |= BARC_PROTECT_CAPTURE;
+      }
+    }
+    if (node->HadFormInteraction() || node->HadUserEdits()) {
+      flags |= BARC_PROTECT_BODY_WORK;
+    }
+  }
+  state.protection_flags = flags;
+  WriteKnownFields(out_state, state);
+  return 1;
+}
+
+int barc_tab_set_auto_discardable(int32_t window, int32_t tab_id,
+                                  int auto_discardable) {
+  auto* owner = Window(window);
+  auto* tab = LookupTab(owner, tab_id);
+  auto* contents = tab ? tab->GetContents() : nullptr;
+  if (!contents || contents->IsBeingDestroyed())
+    return 0;
+  auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(contents);
+  if (!unit)
+    return 0;
+  unit->SetAutoDiscardable(auto_discardable != 0);
+  return 1;
+}
+
+int barc_tab_discard(int32_t window, int32_t tab_id) {
+  if (navigation_callback_depth)
+    return 0;
+  BarcTabLifecycleState state = {.size = sizeof(BarcTabLifecycleState)};
+  if (!barc_tab_lifecycle_state(window, tab_id, &state))
+    return 0;
+  if (state.stage == BARC_LIFECYCLE_DISCARDED || state.protection_flags != 0)
+    return 0;
+  auto* owner = Window(window);
+  auto* tab = LookupTab(owner, tab_id);
+  auto* contents = tab ? tab->GetContents() : nullptr;
+  if (!contents || contents->IsBeingDestroyed())
+    return 0;
+  auto* unit = resource_coordinator::TabLifecycleUnitExternal::FromWebContents(contents);
+  if (!unit)
+    return 0;
+  performance_manager::features::ScopedAllowNativeDiscard allow_discard;
+  return unit->DiscardTab(::mojom::LifecycleUnitDiscardReason::PROACTIVE) ? 1 : 0;
+}
+
 uint64_t barc_tab_observe(int32_t window, int32_t tab_id,
                           BarcTabCallback callback, void* context) {
   auto* tab = LookupTab(Window(window), tab_id);
@@ -3059,7 +3245,7 @@ base::RepeatingCallback<bool()> VaultPasskeyContext(content::RenderFrameHost* fr
     auto* tab = tabs::TabInterface::GetFromContents(contents);
     auto* owner = tab ? tab->GetBrowserWindowInterface() : nullptr;
     auto* widget = observer->MountedVaultWidget();
-    if (!frame || !widget) return {};
+    if (!frame || !owner || !widget) return {};
     return base::BindRepeating([](std::weak_ptr<TabObservation> weak,content::WeakDocumentPtr document,
         base::WeakPtr<BrowserWindowInterface> owner,base::WeakPtr<views::Widget> widget) {
       auto self = weak.lock(); return self && self->VaultPasskeyContextCurrent(document,owner,widget);

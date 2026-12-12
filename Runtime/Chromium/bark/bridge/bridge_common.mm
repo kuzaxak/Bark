@@ -309,6 +309,9 @@ bool RetainsEmptyTabStrip(BrowserWindowInterface* browser) {
 }  // namespace barc::internal
 
 namespace barc {
+void ForgetAppLifetimeGroup(uint64_t physical_group) {
+  internal::AppLifetimeGroups().erase(physical_group);
+}
 base::ScopedClosureRunner ProtectNativeViewMutation() {
   CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
   ++navigation_callback_depth;

@@ -155,15 +155,26 @@ final class NookDragSessionManager: ObservableObject {
             // Check if mouseDown is within any registered drag source
             activeDragSourceId = nil
             mouseDownEvent = nil
-            registeredSources = registeredSources.filter { $0.value.view != nil }
+            guard let eventWindow = event.window else { return event }
+            if sidebarScreenFrame.width > 0 {
+                let screenPoint = eventWindow.convertPoint(toScreen: event.locationInWindow)
+                if !sidebarScreenFrame.insetBy(dx: -8, dy: -8).contains(screenPoint) {
+                    return event
+                }
+            }
+            var staleIDs: [UUID] = []
 
             if dragBarriers.allObjects.contains(where: { barrier in
-                barrier.window === event.window && !barrier.isHiddenOrHasHiddenAncestor
+                barrier.window === eventWindow && !barrier.isHiddenOrHasHiddenAncestor
                     && barrier.bounds.contains(barrier.convert(event.locationInWindow, from: nil))
             }) { return event }
 
             for (id, source) in registeredSources {
-                guard let view = source.view, let window = view.window, event.window == window else { continue }
+                guard let view = source.view else {
+                    staleIDs.append(id)
+                    continue
+                }
+                guard let window = view.window, eventWindow == window else { continue }
                 let localPoint = view.convert(event.locationInWindow, from: nil)
                 // A hidden row, such as one on another space's page, keeps its frame.
                 if !view.isHiddenOrHasHiddenAncestor, view.bounds.contains(localPoint) {
@@ -172,6 +183,7 @@ final class NookDragSessionManager: ObservableObject {
                     break
                 }
             }
+            for id in staleIDs { registeredSources.removeValue(forKey: id) }
             return event // Always pass through mouseDown (SwiftUI buttons need it)
 
         case .leftMouseDragged:

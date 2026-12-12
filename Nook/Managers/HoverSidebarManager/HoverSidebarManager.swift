@@ -14,6 +14,7 @@ import NookWeb
 /// Manages reveal/hide of the overlay sidebar when the real sidebar is collapsed.
 /// Uses a global mouse-move monitor to handle edge hover, including slight overshoot
 /// beyond the window's left boundary.
+@MainActor
 final class HoverSidebarManager: ObservableObject {
     // MARK: - Published State
     @Published var isOverlayVisible: Bool = false
@@ -36,15 +37,46 @@ final class HoverSidebarManager: ObservableObject {
     // MARK: - Monitors
     private var globalMonitor: Any?
     private var localMonitor: Any?
-    private var isActive: Bool = false
+    private var appObservers: [NSObjectProtocol] = []
+    private var isMonitoring: Bool = false
+    private var mouseMovePending: Bool = false
+    private var hiddenSidebarWindows = Set<UUID>()
     private var addressEditingWindows = Set<UUID>()
+
+    init() {
+        appObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: NSApp, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMonitoring() }
+        })
+        appObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: NSApp, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMonitoring() }
+        })
+    }
 
     func setAddressEditing(_ editing: Bool, in windowID: UUID) {
         if editing { addressEditingWindows.insert(windowID) }
         else {
             addressEditingWindows.remove(windowID)
-            if isActive { scheduleHandleMouseMovement() }
+            if isMonitoring { scheduleHandleMouseMovement() }
         }
+    }
+
+    func setSidebarVisible(_ visible: Bool, for windowID: UUID) {
+        if visible {
+            hiddenSidebarWindows.remove(windowID)
+        } else {
+            hiddenSidebarWindows.insert(windowID)
+        }
+        updateMonitoring()
+    }
+
+    func removeWindow(_ windowID: UUID) {
+        hiddenSidebarWindows.remove(windowID)
+        addressEditingWindows.remove(windowID)
+        updateMonitoring()
     }
 
     // MARK: - Lifecycle
@@ -53,8 +85,22 @@ final class HoverSidebarManager: ObservableObject {
     }
 
     func start() {
-        guard !isActive else { return }
-        isActive = true
+        installMonitors()
+    }
+
+    private func updateMonitoring() {
+        let shouldMonitor = !hiddenSidebarWindows.isEmpty && NSApp.isActive
+        if shouldMonitor {
+            installMonitors()
+        } else {
+            removeMonitors()
+            if isOverlayVisible { isOverlayVisible = false }
+        }
+    }
+
+    private func installMonitors() {
+        guard !isMonitoring else { return }
+        isMonitoring = true
 
         // Local monitor for responsive updates while the app is active
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] event in
@@ -68,24 +114,34 @@ final class HoverSidebarManager: ObservableObject {
         }
     }
 
-    func stop() {
-        isActive = false
+    private func removeMonitors() {
+        isMonitoring = false
+        mouseMovePending = false
         if let token = localMonitor { NSEvent.removeMonitor(token); localMonitor = nil }
         if let token = globalMonitor { NSEvent.removeMonitor(token); globalMonitor = nil }
-        DispatchQueue.main.async { [weak self] in self?.isOverlayVisible = false }
     }
 
-    deinit { stop() }
+    func stop() {
+        removeMonitors()
+        if isOverlayVisible { isOverlayVisible = false }
+    }
+
+    isolated deinit {
+        removeMonitors()
+        for observer in appObservers { NotificationCenter.default.removeObserver(observer) }
+    }
 
     // MARK: - Mouse Logic
     private func scheduleHandleMouseMovement() {
-        // Ensure main-actor work since we touch NSApp/window and main-actor BrowserManager
+        guard !mouseMovePending else { return }
+        mouseMovePending = true
         DispatchQueue.main.async { [weak self] in
-            self?.handleMouseMovementOnMain()
+            guard let self else { return }
+            self.mouseMovePending = false
+            self.handleMouseMovementOnMain()
         }
     }
 
-    @MainActor
     private func handleMouseMovementOnMain() {
         guard browserManager != nil,
               let registry = windowRegistry,
@@ -99,7 +155,7 @@ final class HoverSidebarManager: ObservableObject {
             return
         }
 
-        guard let window = NSApp.keyWindow else {
+        guard let window = activeState.window, window.isKeyWindow else {
             if isOverlayVisible {
                 isOverlayVisible = false
             }
@@ -128,27 +184,11 @@ final class HoverSidebarManager: ObservableObject {
         // Use saved width when sidebar is collapsed to size the overlay and sticky zone
         let overlayWidth = max(activeState.sidebarWidth, activeState.savedSidebarWidth)
 
-        // Edge zone calculation
-        var inTriggerZone = false
-        var inKeepOpenZone = false
-        var inSidebarContentZone = false
+        // Bark's ChromiumWindowRoot always hosts the sidebar on the leading (left) edge.
+        let inTriggerZone = (mouse.x >= frame.minX - overshootSlack) && (mouse.x <= frame.minX + triggerWidth)
+        let inKeepOpenZone = (mouse.x >= frame.minX) && (mouse.x <= frame.minX + overlayWidth + keepOpenHysteresis)
+        let inSidebarContentZone = (mouse.x >= frame.minX) && (mouse.x <= frame.minX + overlayWidth)
 
-        // Right Side Calculations (if flag is true)
-        if nookSettings?.sidebarPosition == .left {
-            inTriggerZone = (mouse.x >= frame.minX - overshootSlack) && (mouse.x <= frame.minX + triggerWidth)
-            // Keep-open zone: extends past the sidebar to allow moving cursor slightly into browser page
-            inKeepOpenZone = (mouse.x >= frame.minX) && (mouse.x <= frame.minX + overlayWidth + keepOpenHysteresis)
-            // Sidebar content zone: cursor is actually over the sidebar itself
-            inSidebarContentZone = (mouse.x >= frame.minX) && (mouse.x <= frame.minX + overlayWidth)
-        } else {
-            let rightEdge = frame.maxX
-            inTriggerZone = (mouse.x >= rightEdge - triggerWidth - overshootSlack) && (mouse.x <= rightEdge + overshootSlack)
-            // Keep-open zone: extends past the sidebar to allow moving cursor slightly into browser page
-            inKeepOpenZone = (mouse.x >= rightEdge - overlayWidth - keepOpenHysteresis) && (mouse.x <= rightEdge)
-            // Sidebar content zone: cursor is actually over the sidebar itself
-            inSidebarContentZone = (mouse.x >= rightEdge - overlayWidth) && (mouse.x <= rightEdge)
-        }
-        
         // Show sidebar if: in trigger zone, OR (sidebar visible AND (in keep-open zone OR over sidebar content))
         let shouldShow = inTriggerZone || (isOverlayVisible && (inKeepOpenZone || inSidebarContentZone))
         if shouldShow != isOverlayVisible {

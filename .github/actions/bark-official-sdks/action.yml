@@ -49,9 +49,15 @@ runs:
         digest="$(python3 -B scripts/runner/build_official_engines.py --print-sdk-cache-key --macos-sdk "$BARK_MACOS_SDK")"
         [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
         printf 'key=bark-official-sdk-pair-v1-%s\n' "$digest" >> "$GITHUB_OUTPUT"
+        if python3 -B scripts/runner/build_official_engines.py --has-local-sdk-cache --macos-sdk "$BARK_MACOS_SDK" >/dev/null 2>&1; then
+          echo "local_hit=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "local_hit=false" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore the exact official SDK pair
       id: cache
+      if: steps.inputs.outputs.local_hit != 'true'
       continue-on-error: true
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
@@ -60,7 +66,7 @@ runs:
 
     - name: Verify both restored SDK receipts, files and paired metadata
       id: restore
-      if: steps.cache.outputs.cache-hit == 'true'
+      if: steps.inputs.outputs.local_hit != 'true' && steps.cache.outputs.cache-hit == 'true'
       shell: bash
       run: |
         set -euo pipefail

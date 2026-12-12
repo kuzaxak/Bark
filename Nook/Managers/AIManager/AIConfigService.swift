@@ -7,6 +7,7 @@
 //
 
 import CryptoKit
+import Darwin
 import Foundation
 import NookSettings
 import NookWeb
@@ -89,9 +90,33 @@ class AIConfigService {
             let dir = configURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(config)
-            try data.write(to: configURL, options: .atomic)
-            // SECURITY: Restrict config file permissions to owner-only (may contain sensitive paths/settings)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+            // Create the staging file with owner-only permissions (0600) before writing any bytes,
+            // then atomically rename into place so there is never a world-readable window on disk.
+            let tempURL = dir.appendingPathComponent(".ai_config.\(UUID().uuidString).tmp")
+            let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+            }
+            var wroteAll = false
+            defer {
+                close(fd)
+                if !wroteAll { _ = unlink(tempURL.path) }
+            }
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let n = write(fd, base.advanced(by: written), raw.count - written)
+                    if n <= 0 {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    written += n
+                }
+            }
+            if rename(tempURL.path, configURL.path) != 0 {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            wroteAll = true
         } catch {
             Self.log.error("Failed to save AI config: \(error.localizedDescription)")
         }

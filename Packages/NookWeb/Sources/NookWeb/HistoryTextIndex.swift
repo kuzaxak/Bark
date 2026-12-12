@@ -35,6 +35,10 @@ public actor HistoryTextIndex {
         self.fileURL = fileURL
     }
 
+    deinit {
+        if let db { sqlite3_close_v2(db) }
+    }
+
     // MARK: - Writes
 
     public func record(url: String, profile: UUID, title: String, body: String, visitedAt: Date) {
@@ -146,6 +150,7 @@ public actor HistoryTextIndex {
         }
         guard let handle else { return nil }
         sqlite3_busy_timeout(handle, 2_000)
+        _ = sqlite3_exec(handle, "PRAGMA journal_mode = WAL;", nil, nil, nil)
         guard sqlite3_exec(handle, "PRAGMA secure_delete = ON; BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK else {
             sqlite3_close_v2(handle)
             return nil
@@ -162,7 +167,7 @@ public actor HistoryTextIndex {
             CREATE TABLE IF NOT EXISTS pages(profile TEXT NOT NULL, url TEXT NOT NULL, title TEXT, body TEXT,
                 visitedAt REAL, PRIMARY KEY(profile, url));
             CREATE VIRTUAL TABLE IF NOT EXISTS page_fts USING fts5(title, body, content='pages', content_rowid='rowid',
-                tokenize='unicode61 remove_diacritics 2');
+                prefix='2 3', tokenize='unicode61 remove_diacritics 2');
             CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
                 INSERT INTO page_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
             END;

@@ -36,6 +36,9 @@ public struct SpaceTab: View {
     private var session: PageSession? { tabs.session(for: item.id) }
     private var isRenaming: Bool { renameState.itemID == item.id }
     private var isUnloaded: Bool { session?.isUnloaded ?? true }
+    private var isHibernated: Bool { session?.isHibernated == true }
+    private var isSleeping: Bool { isUnloaded || isHibernated }
+    private var isKeptAwake: Bool { tabs.isKeptAwake(item.id) }
 
 
     public init(
@@ -90,7 +93,7 @@ public struct SpaceTab: View {
                                 .offset(x: NookDesign.Spacing.xs, y: NookDesign.Spacing.xs)
                         }
                     }
-                    .opacity(isUnloaded ? NookDesign.Surface.unloadedOpacity : 1)
+                    .opacity(isSleeping ? NookDesign.Surface.unloadedOpacity : 1)
                 if let session, session.hasAudioContent || session.hasPlayingAudio || session.isAudioMuted {
                     Button(action: { RowPress.click { session.toggleMute() } }) {
                         Image(systemName: session.isAudioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -106,7 +109,7 @@ public struct SpaceTab: View {
                     TextField("", text: $draftName)
                         .font(NookDesign.Tab.font)
                         .foregroundStyle(.primary)
-                        .opacity(isUnloaded ? NookDesign.Surface.unloadedOpacity : 1)
+                        .opacity(isSleeping ? NookDesign.Surface.unloadedOpacity : 1)
                         .textFieldStyle(.plain)
                         .onSubmit { commitRename() }
                         .onEscapeKey { renameState.itemID = nil }
@@ -137,9 +140,9 @@ public struct SpaceTab: View {
                         .animation(NookDesign.Motion.spring, value: item.customTitle)
                         // On hover the text ends before the close button.
                         .nookTrailingFade(reserving: showsControls ? NookDesign.Size.row + (showsReset ? NookDesign.Size.rowButton : 0)
-                                          : peekedPage(item.id) != nil ? NookDesign.Size.row : 0)
+                                          : (peekedPage(item.id) != nil || (isHibernated && !isUnloaded) || isKeptAwake) ? NookDesign.Size.row : 0)
                         .textSelection(.disabled)
-                        .opacity(isUnloaded ? NookDesign.Surface.unloadedOpacity : 1)
+                        .opacity(isSleeping ? NookDesign.Surface.unloadedOpacity : 1)
                 }
             }
             .overlay(alignment: .trailing) {
@@ -152,6 +155,18 @@ public struct SpaceTab: View {
                         .clipShape(NookDesign.Radius.shape(NookDesign.Radius.xs))
                         .frame(width: NookDesign.Size.rowButton, height: NookDesign.Size.rowButton)
                         .help("Peek: \(peek.title)")
+                } else if !showsControls, isHibernated && !isUnloaded {
+                    Image(systemName: "moon.zzz")
+                        .font(.system(size: NookDesign.Size.rowGlyph - 1, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: NookDesign.Size.rowButton, height: NookDesign.Size.rowButton)
+                        .help("Hibernated — click to wake")
+                } else if !showsControls, isKeptAwake {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: NookDesign.Size.rowGlyph - 2, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: NookDesign.Size.rowButton, height: NookDesign.Size.rowButton)
+                        .help("Kept awake")
                 }
                 if showsControls {
                     HStack(spacing: 0) {

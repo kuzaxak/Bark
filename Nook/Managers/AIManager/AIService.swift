@@ -30,6 +30,7 @@ class AIService {
 
     // Conversation state
     var messages: [ChatMessage] = []
+    private var privateMessagesByWindow: [UUID: [ChatMessage]] = [:]
     var isLoading: Bool = false
     var streamingText: String = ""
     var isExecutingTools: Bool = false
@@ -115,23 +116,39 @@ class AIService {
         return !provider.apiKey.isEmpty
     }
 
+    func messages(for windowState: BrowserWindowState) -> [ChatMessage] {
+        windowState.isIncognito ? (privateMessagesByWindow[windowState.id] ?? []) : messages
+    }
+
+    func discardPrivateMessages(for windowID: UUID) {
+        privateMessagesByWindow.removeValue(forKey: windowID)
+    }
+
+    private func appendMessage(_ message: ChatMessage, for windowState: BrowserWindowState) {
+        if windowState.isIncognito {
+            privateMessagesByWindow[windowState.id, default: []].append(message)
+        } else {
+            messages.append(message)
+        }
+    }
+
     // MARK: - Send Message
 
     func sendMessage(_ text: String, windowState: BrowserWindowState) async {
         guard !text.isEmpty, hasApiKey else { return }
 
-        // Wire the current window state to the tool executor so browser tools know which window to act on
-        browserToolExecutor?.windowState = windowState
+        // A private window's page never goes to the provider, and no tool acts on it.
+        let isPrivate = windowState.isIncognito
+        if !isPrivate {
+            browserToolExecutor?.windowState = windowState
+        }
 
         let userMessage = ChatMessage(role: .user, content: text, timestamp: Date())
-        messages.append(userMessage)
+        appendMessage(userMessage, for: windowState)
         isLoading = true
         streamingText = ""
 
         do {
-            // A private window's page never goes to the provider, and no tool acts on it
-            let isPrivate = windowState.isIncognito
-
             // The wrapper tag carries a random suffix per request, so page text cannot close it
             let contextTag = "page_context_" + UUID().uuidString.prefix(8).lowercased()
 
@@ -170,7 +187,7 @@ class AIService {
             ]
 
             // Add conversation history (exclude last user message, we'll add it with context)
-            for msg in messages.dropLast() {
+            for msg in messages(for: windowState).dropLast() {
                 let role: AIMessageRole = msg.role == .user ? .user : .assistant
                 aiMessages.append(AIMessage(role: role, content: msg.content))
             }
@@ -257,7 +274,7 @@ class AIService {
             )
             assistantMessage.citations = response.citations
             assistantMessage.usedWebSearch = config.webSearchEnabled && !response.citations.isEmpty
-            messages.append(assistantMessage)
+            appendMessage(assistantMessage, for: windowState)
 
         } catch {
             isExecutingTools = false
@@ -267,7 +284,7 @@ class AIService {
                 content: "Sorry, I encountered an error: \(error.localizedDescription)",
                 timestamp: Date()
             )
-            messages.append(errorMessage)
+            appendMessage(errorMessage, for: windowState)
             Self.log.error("AI error: \(error.localizedDescription)")
         }
 
@@ -280,6 +297,14 @@ class AIService {
     func clearMessages() {
         messages.removeAll()
         chatToolApprovals = ChatToolApprovals()
+    }
+
+    func clearMessages(for windowState: BrowserWindowState) {
+        if windowState.isIncognito {
+            privateMessagesByWindow.removeValue(forKey: windowState.id)
+        } else {
+            clearMessages()
+        }
     }
 
     // MARK: - Tool Collection

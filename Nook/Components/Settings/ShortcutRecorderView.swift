@@ -52,6 +52,7 @@ struct ShortcutRecorderView: View {
     }
 
     private func startRecording() {
+        stopRecording()
         isRecording = true
         conflictAction = nil
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in

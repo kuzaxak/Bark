@@ -45,6 +45,10 @@ public actor VaultClient {
         self.socketPath = socketPath
     }
 
+    deinit {
+        if socketFD >= 0 { close(socketFD) }
+    }
+
     /// Sends `call` and waits up to its timeout for the reply with the same id. A transport
     /// failure drops the connection; the next call reconnects.
     public func send<C: VaultCall>(_ call: C) throws -> C.Reply {
@@ -194,12 +198,16 @@ public actor VaultClient {
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
+            try Task.checkCancellation()
             let now = DispatchTime.now().uptimeNanoseconds
             guard now < deadline else { throw VaultClientError.timeout }
             var descriptor = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&descriptor, 1, Int32(min((deadline - now) / 1_000_000 + 1, UInt64(Int32.max))))
+            let remainingMs = (deadline - now) / 1_000_000 + 1
+            let sliceMs = Int32(min(remainingMs, 250))
+            let ready = poll(&descriptor, 1, sliceMs)
             if ready < 0, errno == EINTR { continue }
-            guard ready > 0 else { throw ready == 0 ? VaultClientError.timeout : VaultClientError.connectionClosed }
+            if ready == 0 { continue }
+            guard ready > 0 else { throw VaultClientError.connectionClosed }
             let count = read(socketFD, &chunk, chunk.count)
             if count < 0, errno == EINTR || errno == EAGAIN { continue }
             guard count > 0 else { throw VaultClientError.connectionClosed }

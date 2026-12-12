@@ -144,8 +144,10 @@ class BarkWindowHost : public base::RefCounted<BarkWindowHost>,
   // gets one whose bubbles close as soon as they show.
   views::View* TrailingAnchorFor(BarkBrowserWindow* client);
   views::View* PageAnchor();
-  // The selected client's page moved, resized or was replaced.
+  // The selected client's page was replaced or its selection changed.
   void OnSelectedPageChanged();
+  // The selected client's page moved or resized (e.g. Library swipe, split drag).
+  void OnSelectedPageBoundsChanged();
   void OnClientActiveTabChanged(BarkBrowserWindow* client);
   void UpdateCaptureProtection();
 

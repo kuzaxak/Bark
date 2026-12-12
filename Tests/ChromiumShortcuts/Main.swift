@@ -59,6 +59,7 @@ enum Check {
         precondition(shared.isEmpty, "Defaults sharing a key, where the later one silently wins: \(shared)")
         let commandShift = { (key: String) in bound.first { $0.keyCombination == KeyCombination(key: key, modifiers: [.command, .shift]) }?.action }
         precondition(commandShift("p") == .togglePictureInPicture, "Command-Shift-P toggles picture in picture, as on develop")
+        precondition(commandShift("t") == .undoCloseTab, "Command-Shift-T reopens the last closed tab")
         precondition(commandShift("d") == .toggleTopBarAddressView, "Command-Shift-D toggles the toolbar")
         precondition(ShortcutAction.toggleTopBarAddressView.rawValue == "toggle_top_bar_address_view", "The stored toolbar binding keeps its identifier")
         precondition(commandShift("e") == .manageExtensions,
@@ -218,7 +219,7 @@ private func zoomInKeyCases(defaults: [KeyboardShortcut]) {
     precondition(keys(moved.shortcuts).filter { $0.key != .zoomIn } == keys(defaults).filter { $0.key != .zoomIn },
                  "every other shortcut stays")
     let saved = try! JSONDecoder().decode([KeyboardShortcut].self, from: store.data(forKey: "keyboard.shortcuts")!)
-    precondition(keys(saved)[.zoomIn] == commandEquals && store.integer(forKey: "keyboard.shortcuts.version") == 19,
+    precondition(keys(saved)[.zoomIn] == commandEquals && store.integer(forKey: "keyboard.shortcuts.version") == 20,
                  "the move is saved once")
 
     let chosen = KeyCombination(key: "z", modifiers: [.command, .option])

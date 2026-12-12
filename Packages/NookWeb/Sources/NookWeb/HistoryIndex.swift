@@ -74,6 +74,10 @@ public actor HistoryIndex {
         self.wordStops = wordStops
     }
 
+    deinit {
+        if let db { sqlite3_close_v2(db) }
+    }
+
     // MARK: - Frecency
 
     /// A key with `visitCount` visits all at `lastVisited`, for rows copied from the history store.
@@ -412,15 +416,27 @@ public actor HistoryIndex {
 
     /// Matches for one word among the `topScan` highest keys, checked as the FTS tokenizer would.
     private func topByKey(_ db: OpaquePointer, matching word: String, profile: UUID?, limit: Int) -> [IndexedVisit] {
-        let profileKey = profile.map(Self.profileKey)
+        guard limit > 0 else { return [] }
         let wordCharacters = PaletteText.wordCharacters(stops: wordStops)
         var top: [IndexedVisit] = []
-        run(db, "SELECT url, title, visitCount, lastVisited, key, profile FROM visits INDEXED BY visits_rank ORDER BY key DESC LIMIT \(Self.topScan)", bind: { _ in }, row: { stmt in
-            guard top.count < limit else { return }
-            if let profileKey {
-                let rowProfile = Self.text(stmt, 5)
-                guard rowProfile == profileKey || (includesUnassigned && rowProfile.isEmpty) else { return }
-            }
+        let sql: String
+        if profile != nil {
+            sql = """
+                SELECT url, title, visitCount, lastVisited, key
+                FROM visits
+                WHERE \(profilePredicate("profile", parameter: "?1"))
+                ORDER BY key DESC LIMIT \(Self.topScan)
+                """
+        } else {
+            sql = """
+                SELECT url, title, visitCount, lastVisited, key
+                FROM visits INDEXED BY visits_rank
+                ORDER BY key DESC LIMIT \(Self.topScan)
+                """
+        }
+        runWhile(db, sql, bind: { stmt in
+            if let profile { Self.bindProfile(stmt, 1, profile) }
+        }, row: { stmt in
             let title = Self.text(stmt, 1), url = Self.text(stmt, 0)
             var haystack = (title + " " + url).lowercased()
             if !haystack.utf8.allSatisfy({ $0 < 128 }) {
@@ -429,9 +445,10 @@ public actor HistoryIndex {
             guard haystack.contains(word),
                   haystack.split(whereSeparator: { !$0.isLetter && !$0.isNumber && !wordCharacters.contains($0) })
                       .contains(where: { $0.hasPrefix(word) })
-            else { return }
+            else { return true }
             top.append(IndexedVisit(url: url, title: title, visitCount: Int(sqlite3_column_int64(stmt, 2)),
                                     lastVisited: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)), key: sqlite3_column_double(stmt, 4)))
+            return top.count < limit
         })
         return top
     }
@@ -582,6 +599,13 @@ public actor HistoryIndex {
     }
 
     private func run(_ db: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> Void) {
+        runWhile(db, sql, bind: bind) { stmt in
+            row(stmt)
+            return true
+        }
+    }
+
+    private func runWhile(_ db: OpaquePointer, _ sql: String, bind: (OpaquePointer) -> Void, row: (OpaquePointer) -> Bool) {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
             Self.logger.error("History index prepare failed: \(String(cString: sqlite3_errmsg(db)), privacy: .public)")
@@ -591,7 +615,10 @@ public actor HistoryIndex {
         bind(stmt)
         while true {
             let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW { row(stmt); continue }
+            if rc == SQLITE_ROW {
+                if !row(stmt) { return }
+                continue
+            }
             if rc != SQLITE_DONE {
                 Self.logger.error("History index step failed: \(String(cString: sqlite3_errmsg(db)), privacy: .public)")
             }

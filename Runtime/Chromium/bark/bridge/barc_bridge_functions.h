@@ -128,6 +128,14 @@ int barc_tab_set_extension_pinned(int32_t window, int32_t tab,
 int barc_tab_invoke_extension(int32_t window, int32_t tab, const char* extension_id);
 int barc_tab_renderer_state(int32_t window, int32_t tab, int32_t* pid,
                             int32_t* document_visible);
+int32_t barc_tab_last_restore_id(int32_t window);
+int32_t barc_tab_restore_closed(int32_t window, int32_t restore_id,
+                                int foreground);
+int barc_tab_lifecycle_state(int32_t window, int32_t tab,
+                             BarcTabLifecycleState* out_state);
+int barc_tab_set_auto_discardable(int32_t window, int32_t tab,
+                                  int auto_discardable);
+int barc_tab_discard(int32_t window, int32_t tab);
 #ifdef __cplusplus
 }
 #endif

@@ -259,6 +259,10 @@ public struct TabContextMenu: View {
     @ViewBuilder
     private func stateSection(_ item: Item) -> some View {
         let session = tabs.session(for: itemID)
+        let isProtectedSection: Bool = switch tabs.section(of: itemID) {
+        case .pinned, .favorites: true
+        default: false
+        }
         if let session, session.hasAudioContent || session.isAudioMuted {
             Button {
                 session.toggleMute()
@@ -270,12 +274,24 @@ public struct TabContextMenu: View {
             }
         }
 
+        if !isProtectedSection {
+            let keptAwake = tabs.isKeptAwake(itemID)
+            Button {
+                tabs.toggleKeepAwake(for: itemID)
+            } label: {
+                Label(
+                    keptAwake ? "Allow Hibernation" : "Keep Awake",
+                    systemImage: keptAwake ? "bolt.slash" : "bolt.fill"
+                )
+            }
+        }
+
         Button {
             tabs.unload(itemID)
         } label: {
             Label("Unload Tab", systemImage: "moon.zzz")
         }
-        .disabled(session?.isUnloaded ?? true)
+        .disabled((session?.isUnloaded ?? true) || (session?.isHibernated == true))
 
         Button {
             let result = tabs.unloadAllHidden()

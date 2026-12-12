@@ -111,11 +111,6 @@
 			path = CommandPalette;
 			sourceTree = "<group>";
 		};
-		2D0834C72EC8D90400C302AC /* Settings */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Settings;
-			sourceTree = "<group>";
-		};
 		2D0834CF2EC8E0AD00C302AC /* Navigation */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -169,7 +164,6 @@
 			isa = PBXGroup;
 			children = (
 				7F6409912F4729B600A02697 /* Onboarding */,
-				2D0834C72EC8D90400C302AC /* Settings */,
 				2D0834CF2EC8E0AD00C302AC /* Navigation */,
 				2D0834BE2EC8CE0C00C302AC /* CommandPalette */,
 				C1B000000000000000000003 /* ChromiumApp */,
@@ -220,7 +214,6 @@
 			fileSystemSynchronizedGroups = (
 				2CAC4D282E82457B00870189 /* Nook */,
 				2D0834B32EC8C43B00C302AC /* App */,
-				2D0834C72EC8D90400C302AC /* Settings */,
 				564997D02E9B125200D89F78 /* UI */,
 				7F6409912F4729B600A02697 /* Onboarding */,
 			);
@@ -363,8 +356,8 @@
 		7F8341062E37F39500674A5D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 202612080001;
-				MARKETING_VERSION = 2.1.0;
+				CURRENT_PROJECT_VERSION = 202612120001;
+				MARKETING_VERSION = 2.1.1;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -429,8 +422,8 @@
 		7F8341072E37F39500674A5D /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CURRENT_PROJECT_VERSION = 202612080001;
-				MARKETING_VERSION = 2.1.0;
+				CURRENT_PROJECT_VERSION = 202612120001;
+				MARKETING_VERSION = 2.1.1;
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_ANALYZER_NONNULL = YES;

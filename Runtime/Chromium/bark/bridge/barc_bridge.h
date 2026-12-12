@@ -44,6 +44,7 @@ base::ScopedClosureRunner ProtectNativeViewMutation();
 // Internal Chrome-view hooks; no foreign callbacks are invoked inline.
 void BrowserDiscoveryChanged();
 void StopBrowserDiscovery();
+void ForgetAppLifetimeGroup(uint64_t physical_group);
 inline constexpr int kNativeShellWidth = 240;
 int NativeShellWidth(const BrowserView* browser_view);
 int NativeShellHeight(const BrowserView* browser_view);

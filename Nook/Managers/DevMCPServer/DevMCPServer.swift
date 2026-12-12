@@ -9,9 +9,10 @@
 //
 
 import AppKit
-import NookSettings
 import BarcChromium
+import Darwin
 import Foundation
+import NookSettings
 import Network
 import OSLog
 import NookBlocker
@@ -170,7 +171,8 @@ final class DevMCPServer {
                 guard let self, self.generation == expected, self.listener != nil,
                       self.connections[ObjectIdentifier(conn)] === conn else { conn.cancel(); return }
                 if let request = parsed {
-                    if request.method == "GET", self.rejection(request) == nil, let session = request.headers["mcp-session-id"] {
+                    if request.method == "GET", self.rejection(request) == nil,
+                       let session = Self.sanitizedSessionID(request.headers["mcp-session-id"]) {
                         self.openStream(conn, session: session)
                         return
                     }
@@ -182,7 +184,10 @@ final class DevMCPServer {
                         guard !Task.isCancelled, self.generation == expected else { return }
                         let (status, body) = await self.handle(request, owned: owned)
                         guard !Task.isCancelled, self.generation == expected else { conn.cancel(); return }
-                        self.send(conn, status: status, body: body, session: request.headers["mcp-session-id"] ?? UUID().uuidString)
+                        let session = (status == 401 || status == 403)
+                            ? nil
+                            : (Self.sanitizedSessionID(request.headers["mcp-session-id"]) ?? UUID().uuidString)
+                        self.send(conn, status: status, body: body, session: session)
                     }
                 } else if error != nil || isComplete || received.count > Self.maxBody {
                     conn.cancel()
@@ -193,9 +198,25 @@ final class DevMCPServer {
         }
     }
 
-    private nonisolated func send(_ conn: NWConnection, status: Int, body: Data?, session: String) {
+    private nonisolated static func sanitizedSessionID(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty, raw.utf8.count <= 128 else { return nil }
+        guard raw.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }) else { return nil }
+        return raw
+    }
+
+    private nonisolated static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<a.count { diff |= a[i] ^ b[i] }
+        return diff == 0
+    }
+
+    private nonisolated func send(_ conn: NWConnection, status: Int, body: Data?, session: String?) {
         let reason = [200: "OK", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed"][status] ?? "Error"
-        var head = "HTTP/1.1 \(status) \(reason)\r\nConnection: close\r\nContent-Length: \(body?.count ?? 0)\r\nMcp-Session-Id: \(session)\r\n"
+        var head = "HTTP/1.1 \(status) \(reason)\r\nConnection: close\r\nContent-Length: \(body?.count ?? 0)\r\n"
+        if let session = Self.sanitizedSessionID(session) { head += "Mcp-Session-Id: \(session)\r\n" }
         if body != nil { head += "Content-Type: application/json\r\n" }
         var out = Data((head + "\r\n").utf8)
         if let body { out.append(body) }
@@ -262,7 +283,8 @@ final class DevMCPServer {
             let host = URL(string: origin)?.host
             guard host == "127.0.0.1" || host == "localhost" || host == "::1" else { return 403 }
         }
-        guard req.headers["authorization"] == "Bearer \(token)" else { return 401 }
+        guard let auth = req.headers["authorization"],
+              Self.constantTimeEqual(auth, "Bearer \(token)") else { return 401 }
         guard req.path.hasPrefix("/mcp") else { return 404 }
         return nil
     }
@@ -611,12 +633,11 @@ final class DevMCPServer {
 
     private func nativeEvaluate(_ args: [String: Any], browserManager bm: BrowserManager,
         window: BrowserWindowState) async throws -> [String: Any] {
-        var saveURL: URL?
-        if let saveTo = args["saveTo"] as? String {
-            guard let configuration, let url = configuration.resolve(saveTo) else {
+        let saveTo = args["saveTo"] as? String
+        if let saveTo {
+            guard let configuration, configuration.resolve(saveTo) != nil else {
                 return text("saveTo must be a relative path inside the configured files directory", error: true)
             }
-            saveURL = url
         }
         guard let page = await bm.tabs.prepareNativeAgentPage(in: window),
               let navigation = page.navigation as? ChromiumPageNavigation else {
@@ -643,14 +664,30 @@ final class DevMCPServer {
         guard current(), isPermitted, listener != nil, !Task.isCancelled else {
             return text("Agent request cancelled or ownership changed", error: true)
         }
-        let output = saveURL != nil && result.isString ? result.text : result.devMCPText
-        guard let saveURL else { return text(output) }
+        let output = saveTo != nil && result.isString ? result.text : result.devMCPText
+        guard let saveTo else { return text(output) }
+        // Re-resolve after async evaluation to prevent TOCTOU symlink swaps inside the files directory.
+        guard let configuration, let saveURL = configuration.resolve(saveTo) else {
+            return text("saveTo must be a relative path inside the configured files directory", error: true)
+        }
         try FileManager.default.createDirectory(at: saveURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = Data(output.utf8)
-        if args["append"] as? Bool == true, let handle = try? FileHandle(forWritingTo: saveURL) {
-            defer { try? handle.close() }
-            handle.seekToEndOfFile(); handle.write(data)
-        } else { try data.write(to: saveURL) }
+        let appendMode = args["append"] as? Bool == true
+        let flags: Int32 = O_WRONLY | O_CREAT | O_NOFOLLOW | (appendMode ? O_APPEND : O_TRUNC)
+        let fd = open(saveURL.path, flags, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+        }
+        defer { close(fd) }
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < raw.count {
+                let n = write(fd, base.advanced(by: written), raw.count - written)
+                if n <= 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                written += n
+            }
+        }
         return text("Saved \(data.count) bytes to \(saveURL.path)")
     }
 

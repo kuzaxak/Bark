@@ -70,6 +70,8 @@ public enum PageNavigationEvent {
     case continueNativeBlock(URL)
     /// Independent of URL/loading: nil means controllable media is unavailable.
     case mediaChanged(PageMedia?)
+    /// First visually non-empty paint of the main frame; used to dismiss wake snapshots.
+    case firstVisuallyNonEmptyPaint
     /// Actual engine-admitted deletion, never a close request.
     case closed
     /// Owner teardown, distinct from an individual tab deletion.

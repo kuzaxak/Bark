@@ -46,6 +46,7 @@ public struct SettingsGeneralTab: View {
     private var performanceSection: some View {
         @Bindable var settings = nookSettings
         Section {
+            Toggle("Hibernate Inactive Tabs", isOn: $settings.idleTabUnloadingEnabled)
             Picker("Tab Management", selection: $settings.tabManagementMode) {
                 ForEach(TabManagementMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
@@ -66,7 +67,7 @@ public struct SettingsGeneralTab: View {
         } header: {
             Text("Performance")
         } footer: {
-            Text("Selected tabs load first. On Startup permits background loading; Last Tab Only turns it off. Tab Management limits background loading without unloading tabs. Other tabs load when selected.")
+            Text("Inactive background tabs hibernate after 5 min (Power Saving), 30 min (Standard), or 4 hours (Performance) while keeping their history and snapshot. Pinned tabs, media, camera/mic, DevTools, unsaved forms, and tabs marked Keep Awake stay active.")
                 .settingsFooter()
         }
     }

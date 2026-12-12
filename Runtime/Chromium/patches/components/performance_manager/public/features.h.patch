@@ -2,7 +2,7 @@ diff --git a/components/performance_manager/public/features.h b/components/perfo
 index 329ff70f35..3dbdac6431 100644
 --- a/components/performance_manager/public/features.h
 +++ b/components/performance_manager/public/features.h
-@@ -17,6 +17,11 @@
+@@ -17,6 +17,19 @@
  
  namespace performance_manager::features {
  
@@ -10,6 +10,14 @@ index 329ff70f35..3dbdac6431 100644
 +// Hold destructive resource actions independently of user/extension preferences.
 +// Explicit user close is not a resource action and remains unaffected.
 +bool IsNativeResourceProtectionHeld();
++
++// Temporarily permits an explicit, eligibility-verified Bark native discard
++// call on the UI thread without lifting automatic background protection.
++class ScopedAllowNativeDiscard {
++ public:
++  ScopedAllowNativeDiscard();
++  ~ScopedAllowNativeDiscard();
++};
 +
  #if !BUILDFLAG(IS_ANDROID)
  

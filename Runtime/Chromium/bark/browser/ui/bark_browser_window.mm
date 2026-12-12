@@ -24,6 +24,7 @@
 #include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
 #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
+#include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/sad_tab.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -379,6 +380,13 @@ void BarkBrowserWindow::OnHostBoundsChanged() {
   }
   for (const auto& [contents, host] : page_dialog_hosts_) {
     host->NotifyPositionRequiresUpdate();
+  }
+  if (auto* find_controller = FindBarController::From(browser_);
+      find_controller && find_controller->HasFindBar()) {
+    if (FindBar* find_bar = find_controller->find_bar();
+        find_bar && find_bar->IsFindBarVisible()) {
+      find_bar->MoveWindowIfNecessary();
+    }
   }
 }
 
@@ -994,6 +1002,10 @@ void BarkBrowserWindow::OnPageFocused(content::WebContents* contents) {
 
 void BarkBrowserWindow::OnResponderChanged(gfx::NativeView view) {
   NSView* responder = view.GetNativeNSView();
+  NSWindow* own_window = GetNativeWindow().GetNativeNSWindow();
+  if (!responder || !own_window || responder.window != own_window) {
+    return;
+  }
   TabStripModel* tabs = browser_->GetTabStripModel();
   for (int i = 0; i < tabs->count(); ++i) {
     content::WebContents* contents = tabs->GetWebContentsAt(i);

@@ -4334,6 +4334,94 @@ struct NativeVaultFormTests {
         #expect(await transport.secretIDs == (repick ? ["second", "first", "first"] : ["second", "second"]))
     }
 
+    @Test func oktaThreeStepLoginFillsUsernamePasswordAndRolloverTotp() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings: f.tabs.settings, client: transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        await transport.setCodeRemaining(0) // TOTP boundary rollover must clamp to >= 1s
+        let oktaOrigin = "https://acme.okta.com"
+        let native = f.host.finishCreate(0)
+        native.onEvent?(.committed(URL(string: "\(oktaOrigin)/login/login.htm")))
+
+        // Step 1: Username-only step (Okta OIE identifier)
+        native.focusVault(.username, origin: oktaOrigin)
+        try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick()
+        try #require(await waitForState { native.vaultFills.count == 1 })
+        #expect(native.vaultFills[0].1 == "synthetic-user")
+        #expect(native.vaultFills[0].2 == "")
+
+        // Step 2: Password step reuses chosen account without re-prompting
+        native.onEvent?(.committed(URL(string: "\(oktaOrigin)/signin/verify/okta/password")))
+        native.focusVault(.password, origin: oktaOrigin)
+        try #require(await waitForState { native.vaultFills.count == 2 })
+        #expect(presenter.nativeCompletion == nil)
+        #expect(native.vaultFills[1].1 == "synthetic-user")
+        #expect(native.vaultFills[1].2 == "synthetic-password")
+
+        // Step 3: MFA TOTP step reuses chosen account even at remaining == 0 rollover
+        native.onEvent?(.committed(URL(string: "\(oktaOrigin)/signin/verify/okta/totp")))
+        native.focusVault(.code, origin: oktaOrigin)
+        try #require(await waitForState { native.vaultFills.count == 3 })
+        #expect(presenter.nativeCompletion == nil)
+        #expect(native.vaultFills[2].1 == "")
+        #expect(native.vaultFills[2].2 == "123456")
+    }
+
+    @Test func githubLoginAndTwoFactorReusesPickedAccountAcrossNavigation() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings: f.tabs.settings, client: transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        let githubOrigin = "https://github.com"
+        let native = f.host.finishCreate(0)
+        native.onEvent?(.committed(URL(string: "\(githubOrigin)/login")))
+
+        native.focusVault(.password, origin: githubOrigin)
+        try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick()
+        try #require(await waitForState { native.vaultFills.count == 1 })
+        #expect(native.vaultFills[0].1 == "synthetic-user")
+        #expect(native.vaultFills[0].2 == "synthetic-password")
+
+        native.onEvent?(.committed(URL(string: "\(githubOrigin)/sessions/two-factor/app")))
+        native.focusVault(.code, origin: githubOrigin)
+        try #require(await waitForState { native.vaultFills.count == 2 })
+        #expect(presenter.nativeCompletion == nil)
+        #expect(native.vaultFills[1].2 == "123456")
+    }
+
+    @Test func rejectedFillDoesNotMarkStepFilledSoRetrySucceeds() async throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        f.tabs.settings.pawlVaultEnabled = true
+        let transport = SyntheticVaultRequests(), presenter = SyntheticVaultPresenter()
+        let vault = VaultService(settings: f.tabs.settings, client: transport)
+        vault.presenter = presenter; f.tabs.vault = vault; _ = await vault.refresh()
+        let origin = "https://normal-site.example"
+        let native = f.host.finishCreate(0)
+        native.onEvent?(.committed(URL(string: "\(origin)/signin")))
+
+        // Fill username first to establish nativeVaultChoice.
+        native.focusVault(.username, origin: origin)
+        try #require(await waitForState { presenter.nativeCompletion != nil })
+        presenter.pick()
+        try #require(await waitForState { native.vaultFills.count == 1 })
+
+        // First password attempt is rejected by native side; choice must NOT mark .password filled.
+        native.rejectNextVaultFill = true
+        native.focusVault(.password, origin: origin)
+        try #require(await waitForState { !native.rejectNextVaultFill })
+        #expect(native.vaultFills.count == 1)
+
+        // Retry focusing password still auto-fills from the established choice.
+        native.focusVault(.password, origin: origin)
+        try #require(await waitForState { native.vaultFills.count == 2 })
+        #expect(native.vaultFills[1].2 == "synthetic-password")
+    }
+
     @Test(arguments: ["otherOrigin", "otherSite", "otherTab", "samePassword", "spent"])
     func pickedEntryFillsOnlyItsOwnSignInOnce(change: String) async throws {
         let f = try NativeModelFixture(); defer { f.cleanup() }
@@ -5491,6 +5579,8 @@ private actor SyntheticVaultRequests: VaultRequests {
     func listLogins(_ ids: [String], usernames: [String: String] = [:], codeless: Set<String> = []) {
         listedIDs = ids; listedUsernames = usernames; self.codeless = codeless
     }
+    var codeRemaining = 20
+    func setCodeRemaining(_ value: Int) { codeRemaining = value }
     var secretIDs: [String] = []
     var passwordUsername = "synthetic-user"
     func passwordUsers(listed:String, reply:String) { listedUsername = listed; passwordUsername = reply }
@@ -5612,7 +5702,7 @@ private actor SyntheticVaultRequests: VaultRequests {
             result = ["outcome": "saved"]
         case "password": result = ["username":(params["id"] as? String).flatMap { listedUsernames[$0] } ?? passwordUsername,
                                    "password":"synthetic-password"]
-        case "code": result = ["code":"123456","period":30,"remaining":20]
+        case "code": result = ["code":"123456","period":30,"remaining":codeRemaining]
         default: throw VaultClientError.malformedResponse
         }
         return try JSONDecoder().decode(C.Reply.self,from:JSONSerialization.data(withJSONObject:result))
@@ -5899,8 +5989,10 @@ final class NativeTestPage: PageNavigation, VaultNativePage {
         vaultFocus = callback
     }
     func vaultFocusIsCurrent(_ token: UInt64) -> Bool { vaultCurrent && vaultFieldIsCurrent(token) }
+    var rejectNextVaultFill = false
     func fillVault(_ token: UInt64, username: String, secret: String) -> Bool {
         guard vaultFocusIsCurrent(token) else { return false }
+        if rejectNextVaultFill { rejectNextVaultFill = false; return false }
         vaultCurrent = false; vaultFills.append((token,username,secret)); return true
     }
     func focusVault(code: Bool = false, origin: String = "https://vault.synthetic.invalid") {

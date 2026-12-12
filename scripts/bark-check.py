@@ -595,11 +595,12 @@ def install_local_build(app, output, bundle_id="ee.qdo.bark"):
 
 def release_shell_build_args(derived, architecture):
     """Build the unsigned Release shell for signing and installed update rehearsals."""
+    jobs = os.environ.get("BARK_XCODE_JOBS", "2")
     return ("xcodebuild", "-project", REPO / "Bark.xcodeproj", "-scheme", "Bark",
             "-configuration", "Release", "-destination", "generic/platform=macOS",
             "-derivedDataPath", derived, "-onlyUsePackageVersionsFromResolvedFile",
             f"ARCHS={architecture}", "CODE_SIGNING_ALLOWED=NO", "OTHER_SWIFT_FLAGS=$(inherited) -j4",
-            "-jobs", "2", "build")
+            "-jobs", jobs, "build")
 
 
 def unregister_unsigned_shell(app):
@@ -620,11 +621,13 @@ def verify_xcode_component(app):
         raise ValueError("The Xcode build component already contains a staged SDK receipt")
 
 
-def check_release_shell(architecture):
-    with TemporaryDirectory(prefix="bark-shell-", dir="/private/tmp") as directory:
-        derived = Path(directory) / "DerivedData"
+def check_release_shell(architecture, derived_data=None):
+    def _build_and_verify(derived):
         products = derived / "Build/Products/Release"
         app = products / "Bark.app"
+        if app.exists():
+            unregister_unsigned_shell(app)
+            shutil.rmtree(app)
         try:
             run(*release_shell_build_args(derived, architecture))
             verify_xcode_component(app)
@@ -634,6 +637,16 @@ def check_release_shell(architecture):
             run(*check, products / "NookNativeShell.framework/Versions/A/NookNativeShell")
         finally:
             unregister_unsigned_shell(app)
+
+    if derived_data is not None:
+        derived = Path(derived_data).expanduser().resolve()
+        if derived.is_relative_to(REPO):
+            raise ValueError("Keep persistent shell DerivedData outside the Bark working tree.")
+        derived.mkdir(parents=True, exist_ok=True)
+        _build_and_verify(derived)
+    else:
+        with TemporaryDirectory(prefix="bark-shell-", dir="/private/tmp") as directory:
+            _build_and_verify(Path(directory) / "DerivedData")
     print(f"Built and verified the unsigned {architecture} Bark Release shell.")
 
 
@@ -698,6 +711,8 @@ def main():
     fingerprint.add_argument("--source", type=Path, default=REPO, help="Bark checkout or source archive extracted to a directory")
     shell = commands.add_parser("shell", help="build and check the unsigned Bark Release shell")
     shell.add_argument("--arch", required=True, choices=ARCHITECTURES)
+    shell.add_argument("--derived-data", type=Path, default=os.environ.get("BARK_SHELL_DERIVED_DATA"),
+                       help="optional persistent DerivedData directory outside the checkout for incremental builds")
     for command in ("engine", "build", "verify", "smoke", "launch", "dmg", "package"):
         sub = commands.add_parser(command)
         sub.add_argument("--arch", choices=ARCHITECTURES, help="SDK architecture (default: native hardware)")
@@ -748,7 +763,7 @@ def main():
     if args.command in ("shell", "build"):
         verify_shell_boundary(REPO)
     if args.command == "shell":
-        check_release_shell(args.arch)
+        check_release_shell(args.arch, derived_data=args.derived_data)
         return
     launching = args.command in ("smoke", "launch")
     native = native_architecture()

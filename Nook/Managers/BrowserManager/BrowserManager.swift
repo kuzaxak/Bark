@@ -219,13 +219,13 @@ class BrowserManager: ObservableObject {
         }
         self.tabs.sessionDelegate = self
         self.tabs.tabEvents = self
-        NotificationCenter.default.addObserver(
+        notificationObservers.append(NotificationCenter.default.addObserver(
             forName: NookSettingsService.paletteWordStopsDidChange, object: nil, queue: .main
         ) { [weak self, settings] _ in
             MainActor.assumeIsolated {
                 self?.historyManager.setWordStops(PaletteText.stops(from: settings.paletteWordStops))
             }
-        }
+        })
         let vault = vault ?? VaultService(settings: settings)
         vault.presenter = autofillManager
         // Native Chromium retains its stock WebAuthn/security-key implementation.
@@ -248,7 +248,7 @@ class BrowserManager: ObservableObject {
         NotificationCenter.default.addObserver(self,
             selector: #selector(handleTabManagementModeChange), name: .startupLoadModeChanged, object: nil)
 
-        NotificationCenter.default.addObserver(
+        notificationObservers.append(NotificationCenter.default.addObserver(
             forName: .adBlockerEnabledChanged,
             object: nil,
             queue: .main
@@ -257,7 +257,7 @@ class BrowserManager: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.contentBlockerManager.setEnabled(enabled)
             }
-        }
+        })
 
     }
 
@@ -265,6 +265,8 @@ class BrowserManager: ObservableObject {
 
     private var nativeWarmTrigger = NativeStartupWarmTrigger()
     private var startupWarmTask: Task<Void, Never>?
+    private var tabClosureToastTask: Task<Void, Never>?
+    private var notificationObservers: [NSObjectProtocol] = []
 
     func cancelNativeStartupWarming() {
         nativeWarmTrigger.finish()
@@ -559,6 +561,8 @@ class BrowserManager: ObservableObject {
 
     deinit {
         startupWarmTask?.cancel()
+        tabClosureToastTask?.cancel()
+        for observer in notificationObservers { NotificationCenter.default.removeObserver(observer) }
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -612,16 +616,18 @@ class BrowserManager: ObservableObject {
     func setActiveWindowState(_ windowState: BrowserWindowState) {
         // DO NOT call windowRegistry?.setActive(windowState) here - that would cause infinite recursion!
         // This method is called FROM the onActiveWindowChange callback
-        sidebarWidth = windowState.sidebarWidth
-        savedSidebarWidth = windowState.savedSidebarWidth
-        sidebarContentWidth = windowState.sidebarContentWidth
-        isSidebarVisible = windowState.isSidebarVisible
-        urlBarFrame = windowState.urlBarFrame
+        if sidebarWidth != windowState.sidebarWidth { sidebarWidth = windowState.sidebarWidth }
+        if savedSidebarWidth != windowState.savedSidebarWidth { savedSidebarWidth = windowState.savedSidebarWidth }
+        if sidebarContentWidth != windowState.sidebarContentWidth { sidebarContentWidth = windowState.sidebarContentWidth }
+        if isSidebarVisible != windowState.isSidebarVisible { isSidebarVisible = windowState.isSidebarVisible }
+        if urlBarFrame != windowState.urlBarFrame { urlBarFrame = windowState.urlBarFrame }
         // Regular windows get their space accent from the sidebar; private windows keep their own look.
         if windowState.isIncognito {
             gradientColorManager.setImmediate(.incognito)
         }
-        isCommandPaletteVisible = windowState.isCommandPaletteVisible
+        if isCommandPaletteVisible != windowState.isCommandPaletteVisible {
+            isCommandPaletteVisible = windowState.isCommandPaletteVisible
+        }
         // The newly active window's space is the app's login context.
         windowSpaceChanged(windowState)
     }
@@ -669,16 +675,20 @@ class BrowserManager: ObservableObject {
     // MARK: - Tab Closure Undo Notification
 
     func showTabClosureToast(tabCount: Int) {
+        tabClosureToastTask?.cancel()
         tabClosureToastCount = tabCount
         showTabClosureToast = true
 
         // Auto-hide the toast after 3 seconds
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-            self.hideTabClosureToast()
+        tabClosureToastTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.hideTabClosureToast()
         }
     }
 
     func hideTabClosureToast() {
+        tabClosureToastTask?.cancel()
+        tabClosureToastTask = nil
         showTabClosureToast = false
         tabClosureToastCount = 0
     }

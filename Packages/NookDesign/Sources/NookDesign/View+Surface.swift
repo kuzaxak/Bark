@@ -43,11 +43,15 @@ public extension View {
     }
 
     /// A layer that floats over content: solid raised card, hairline edge, floating shadow.
+    /// Shadow stays on the opaque background shape so foreground text and controls are never
+    /// rasterized through an offscreen shadow compositing group.
     func nookFloatingSurface<S: InsettableShape>(in shape: S) -> some View {
         self.clipShape(shape)
-            .background(shape.fill(NookDesign.Surface.raised))
             .overlay(shape.strokeBorder(NookDesign.Surface.hairline, lineWidth: NookDesign.Size.hairlineWidth))
-            .nookElevation(.floating)
+            .background {
+                shape.fill(NookDesign.Surface.raised)
+                    .nookElevation(.floating)
+            }
     }
 
     /// Controls over video: a dark scrim, whatever the page or appearance.

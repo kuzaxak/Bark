@@ -21,6 +21,7 @@ enum TabSwitcher {
     /// a modifier release reaches no view, so nothing else can see it.
     private static var monitor: Any?
     private static var resignObserver: NSObjectProtocol?
+    private static var windowResignObserver: NSObjectProtocol?
     private static var closeObserver: NSObjectProtocol?
     private static var presentWork: DispatchWorkItem?
 
@@ -77,16 +78,25 @@ enum TabSwitcher {
         monitor = nil
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
+        if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
+        windowResignObserver = nil
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = nil
     }
 
     private static func install(window: BrowserWindowState, tabs: TabsController) {
+        presentWork?.cancel()
+        presentWork = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+        if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
-        // A closing window takes the card with it (the key window is the one the keystroke came from).
-        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: NSApp.keyWindow, queue: .main) { [weak window] _ in
+        let targetWindow = window.window ?? NSApp.keyWindow
+        // A closing or unfocused window takes the card with it.
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: targetWindow, queue: .main) { [weak window] _ in
+            MainActor.assumeIsolated { if let window { cancel(window) } }
+        }
+        windowResignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: targetWindow, queue: .main) { [weak window] _ in
             MainActor.assumeIsolated { if let window { cancel(window) } }
         }
         // Control let go in another app is never seen here, so losing focus closes the card.

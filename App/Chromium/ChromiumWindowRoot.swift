@@ -140,7 +140,7 @@ final class ChromiumWindowRoot: NSView {
     private let sidebarColumn = Container()
     private let overlayLayer = Overlay()
     private weak var overlay: NSView?
-    private var zoomIndicator: (view: NSVisualEffectView, target: Pane, percent: Int)?
+    private var zoomIndicator: (view: NSVisualEffectView, label: NSTextField, target: Pane, percent: Int)?
     private var zoomDismissal: Task<Void, Never>?
     private weak var librarySwipeSurface: NSView?
     private var placedLights: Lights?
@@ -222,25 +222,34 @@ final class ChromiumWindowRoot: NSView {
         let target = Pane(client: owner, tab: tab)
         guard window?.isKeyWindow == true, zoomSlot(for: target) != nil else { return }
         if zoomIndicator?.target != target || zoomIndicator?.percent != percent {
-            hideZoomPercent()
             let percentage = (Double(percent) / 100).formatted(.percent.precision(.fractionLength(0)))
             let announcement = String(localized: "Page zoom: \(percentage)")
-            let label = NSTextField(labelWithString: percentage)
-            label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-            label.alignment = .center
-            label.setAccessibilityLabel(announcement)
-            let indicator = NSVisualEffectView()
-            indicator.material = .hudWindow
-            indicator.blendingMode = .withinWindow
-            indicator.state = .active
-            indicator.wantsLayer = true
-            indicator.layer?.cornerRadius = 7
-            indicator.layer?.masksToBounds = true
-            indicator.frame.size = CGSize(width: max(52, label.fittingSize.width + 20), height: 30)
-            label.frame = indicator.bounds.insetBy(dx: 8, dy: (30 - label.fittingSize.height) / 2)
-            indicator.addSubview(label)
-            overlayLayer.addSubview(indicator)
-            zoomIndicator = (indicator, target, percent)
+            if var existing = zoomIndicator, existing.target == target {
+                existing.label.stringValue = percentage
+                existing.label.setAccessibilityLabel(announcement)
+                existing.view.frame.size = CGSize(width: max(52, existing.label.fittingSize.width + 20), height: 30)
+                existing.label.frame = existing.view.bounds.insetBy(dx: 8, dy: (30 - existing.label.fittingSize.height) / 2)
+                existing.percent = percent
+                zoomIndicator = existing
+            } else {
+                hideZoomPercent()
+                let label = NSTextField(labelWithString: percentage)
+                label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+                label.alignment = .center
+                label.setAccessibilityLabel(announcement)
+                let indicator = NSVisualEffectView()
+                indicator.material = .hudWindow
+                indicator.blendingMode = .withinWindow
+                indicator.state = .active
+                indicator.wantsLayer = true
+                indicator.layer?.cornerRadius = 7
+                indicator.layer?.masksToBounds = true
+                indicator.frame.size = CGSize(width: max(52, label.fittingSize.width + 20), height: 30)
+                label.frame = indicator.bounds.insetBy(dx: 8, dy: (30 - label.fittingSize.height) / 2)
+                indicator.addSubview(label)
+                overlayLayer.addSubview(indicator)
+                zoomIndicator = (indicator, label, target, percent)
+            }
             layoutZoomPercent()
             guard zoomIndicator != nil else { return }
             NSAccessibility.post(element: self, notification: .announcementRequested,
@@ -300,6 +309,7 @@ final class ChromiumWindowRoot: NSView {
     /// while the sidebar and its button are out of the window: hidden, or beside a full-screen page.
     func downloadFlight(from launch: NSPoint?, startedIn source: NSWindow?) -> (start: CGPoint, end: CGPoint)? {
         guard let window, source === window, let launch, sidebar != .hidden, !pageFullscreen,
+              library.progress == 0,
               let button = downloadsButton, button.window === window else { return nil }
         let target = convert(button.bounds, from: button)
         return (convert(launch, from: nil), CGPoint(x: target.midX, y: target.midY))
@@ -562,6 +572,16 @@ final class ChromiumWindowRoot: NSView {
               let slot = slots.first(where: { $0.pane == pane }),
               slot.container.superview === pageFrame else { return false }
         return slot.holds(bridge.tab_native_view(owner, tab))
+    }
+
+    func showWakeSnapshot(_ image: NSImage, for pane: Pane) {
+        guard let slot = slots.first(where: { $0.pane == pane }),
+              slot.container.superview === pageFrame else { return }
+        slot.showWakeSnapshot(image)
+    }
+
+    func dismissWakeSnapshot(for pane: Pane, animated: Bool = true) {
+        slots.first(where: { $0.pane == pane })?.dismissWakeSnapshot(animated: animated)
     }
 
     private func pageView(_ pane: Pane) -> NSView? {

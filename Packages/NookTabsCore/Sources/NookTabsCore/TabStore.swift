@@ -60,6 +60,8 @@ public final class TabStore: @unchecked Sendable {
     /// scope stays in structure.json until device.json holds it, so a crash between the two
     /// writes leaves a duplicate the loader resolves, never a loss.
     private var writtenSyncedIDs: Set<UUID> = []
+    /// Last bytes written to structure.json so device-only changes (like tab switches) skip rewriting it.
+    private var writtenStructureData: Data?
 
     public private(set) var lastError: Error?
 
@@ -109,19 +111,19 @@ public final class TabStore: @unchecked Sendable {
     /// Read-only compatibility probe for a pre-marker install. Unlike normal
     /// loading, setup cannot be inferred from a synthesized device state.
     public func hasSavedSetup() -> Bool {
-        guard let data = try? Data(contentsOf: deviceURL),
-              let device = try? JSONDecoder().decode(DeviceFile.self, from: data),
+        guard let deviceData = try? Data(contentsOf: deviceURL),
+              let device = try? JSONDecoder().decode(DeviceFile.self, from: deviceData),
               (device.formatVersion == Self.formatVersion || device.formatVersion == 1),
               device.state.firstLaunchCompleted else { return false }
-        return Self.decode(structure: structureURL, device: deviceURL) != nil
+        return Self.decode(structure: structureURL, device: deviceURL, preloadedDeviceData: deviceData) != nil
     }
 
     /// Decodes both files, migrating a format-1 pair first. structure.json must hold at least one
     /// live space. A missing or unreadable device.json yields a fresh device state; a duplicate id
     /// keeps the synced copy.
-    static func decode(structure: URL, device: URL) -> (tree: TabTree, device: DeviceState, migrated: [UUID: UUID])? {
+    static func decode(structure: URL, device: URL, preloadedDeviceData: Data? = nil) -> (tree: TabTree, device: DeviceState, migrated: [UUID: UUID])? {
         guard var structureData = try? Data(contentsOf: structure) else { return nil }
-        var deviceData = try? Data(contentsOf: device)
+        var deviceData = preloadedDeviceData ?? (try? Data(contentsOf: device))
         let decoder = JSONDecoder()
 
         var migrated: [UUID: UUID] = [:]
@@ -196,24 +198,34 @@ public final class TabStore: @unchecked Sendable {
     func write(tree: TabTree, device: DeviceState, previousSynced: Set<UUID>) throws -> Set<UUID> {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
         var synced: [Item] = []
         var local: [Item] = []
         for item in tree.items.values {
             if tree.scope(of: item.id) == .synced { synced.append(item) } else { local.append(item) }
         }
+        synced.sort { $0.id.uuidString < $1.id.uuidString }
+        let spaces = tree.spaces.values.sorted { $0.id.uuidString < $1.id.uuidString }
         let syncedIDs = Set(synced.map(\.id))
-        let structure = StructureFile(spaces: Array(tree.spaces.values), items: synced)
+        let structure = StructureFile(spaces: spaces, items: synced)
 
         // Destination first. structure.json gains items entering the synced scope and keeps items
         // leaving it, then device.json is written, then items that left are dropped from
         // structure.json. A crash between any two writes leaves a duplicate, never a loss.
         let leaving = previousSynced.subtracting(syncedIDs).intersection(Set(local.map(\.id)))
-        let bridge = StructureFile(spaces: structure.spaces, items: synced + local.filter { leaving.contains($0.id) })
-        try encoder.encode(bridge).write(to: structureURL, options: .atomic)
+        let finalStructureData = try encoder.encode(structure)
+        let previousData = lock.withLock { writtenStructureData }
+        if !leaving.isEmpty {
+            let bridge = StructureFile(spaces: spaces, items: synced + local.filter { leaving.contains($0.id) })
+            try encoder.encode(bridge).write(to: structureURL, options: .atomic)
+        } else if previousData != finalStructureData || !FileManager.default.fileExists(atPath: structureURL.path) {
+            try finalStructureData.write(to: structureURL, options: .atomic)
+        }
         try encoder.encode(DeviceFile(items: local, state: device)).write(to: deviceURL, options: .atomic)
         if !leaving.isEmpty {
-            try encoder.encode(structure).write(to: structureURL, options: .atomic)
+            try finalStructureData.write(to: structureURL, options: .atomic)
         }
+        lock.withLock { writtenStructureData = finalStructureData }
         return syncedIDs
     }
 

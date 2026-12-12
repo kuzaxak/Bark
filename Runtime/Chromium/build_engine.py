@@ -701,7 +701,7 @@ def main():
     parser.add_argument("--macos-sdk", type=Path, metavar="SDK",
                         help="use this macOS SDK with the selected Xcode tools for an official engine build")
     parser.add_argument("--arch", choices=("x64", "arm64"), help="build architecture (defaults to native hardware)")
-    parser.add_argument("--jobs", type=int, choices=range(1, 9), default=8, metavar="1..8")
+    parser.add_argument("--jobs", type=int, choices=range(1, 33), default=8, metavar="1..32")
     parser.add_argument("--from-revision", help="Bark commit previously applied to this checkout (for update and advance)")
     parser.add_argument("--resume", action="store_true", help="allow an existing pinned checkout during prepare")
     parser.add_argument("--dry-run", action="store_true", help="check existing inputs and print commands without writing")

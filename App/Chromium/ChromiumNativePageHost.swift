@@ -1,5 +1,7 @@
 import AppKit
 import BarcChromium
+internal import BarkTabLifecycle
+internal import BarkTabRestore
 import Darwin
 import NookWeb
 import NookTabsCore
@@ -24,7 +26,7 @@ final class ChromiumExistingPageBinding {
 /// Only native handles are cached here. TabsController remains the model owner.
 /// The app retains this host until Chromium stops delivering callbacks.
 @MainActor
-final class ChromiumNativePageHost: NativeSpaceSwitchHost {
+final class ChromiumNativePageHost: NativeSpaceSwitchHost, NativePageRestoreHost, NativePageLifecycleHost {
     private struct CreationKey: Hashable { let window: UUID; let profile: UUID }
     @MainActor private final class Mount {
         weak var shell: NSView?
@@ -1421,4 +1423,136 @@ final class ChromiumNativePageHost: NativeSpaceSwitchHost {
     }
 
     enum HostError: Error { case unsupportedProfile, missingWindow, creationRefused, cancelled, existingPageRefused, blockerUnavailable }
+
+    // MARK: - NativePageRestoreHost
+
+    func lastClosedRestoreID(for profile: Profile, in window: BrowserWindowState) -> Int32? {
+        guard !profile.isEphemeral,
+              let client = liveClient(in: window.id, profile: profile.id) else { return nil }
+        let restoreID = withUnsafePointer(to: bridge) { BarkTabLastRestoreID($0, client) }
+        return restoreID > 0 ? restoreID : nil
+    }
+
+    func restoreClosedPage(restoreID: Int32, for session: PageSession, profile: Profile,
+                           in window: BrowserWindowState,
+                           completion: @escaping @MainActor (Result<(page: any PageNavigation, restoredHistory: Bool), Error>) -> Void)
+        -> (@MainActor () -> Void) {
+        guard restoreID > 0, !profile.isEphemeral, !window.isIncognito,
+              let mount = mounts[window.id], mount.model === window,
+              let client = liveClient(in: window.id, profile: profile.id),
+              let current = liveState(client), current.physical_group == mount.group,
+              bridge.identity(current) == profile.id,
+              current.profile_kind == BARC_DISCOVERY_REGULAR.rawValue else {
+            return createPage(for: session, profile: profile, in: window) { result in
+                completion(result.map { ($0, false) })
+            }
+        }
+        var cancelled = false
+        var fallbackCancel: (@MainActor () -> Void)?
+        let attemptRestore: @MainActor () -> Void = { [weak self, weak session, weak window] in
+            guard !cancelled else {
+                completion(.failure(HostError.cancelled))
+                return
+            }
+            guard let self, let session, let window,
+                  let mount = self.mounts[window.id], mount.model === window,
+                  let current = self.liveState(client), current.physical_group == mount.group,
+                  self.bridge.identity(current) == profile.id,
+                  current.profile_kind == BARC_DISCOVERY_REGULAR.rawValue else {
+                completion(.failure(HostError.missingWindow))
+                return
+            }
+            let tab = withUnsafePointer(to: self.bridge) { BarkTabRestoreClosed($0, client, restoreID, 0) }
+            guard tab > 0 else {
+                fallbackCancel = self.createPage(for: session, profile: profile, in: window) { result in
+                    completion(result.map { ($0, false) })
+                }
+                return
+            }
+            do {
+                let page = try ChromiumPageNavigation(profileID: profile.id, window: client, tab: tab,
+                                                      bridge: self.bridge, privateSession: false)
+                self.record(page, in: window.id)
+                if let blocker = self.blocker {
+                    _ = blocker.apply(to: session, window: client, tab: tab)
+                }
+                completion(.success((page, true)))
+            } catch {
+                _ = self.bridge.tab_close(client, tab)
+                fallbackCancel = self.createPage(for: session, profile: profile, in: window) { result in
+                    completion(result.map { ($0, false) })
+                }
+            }
+        }
+        if let blocker {
+            Task { @MainActor in
+                let ready = await blocker.prepare(in: client)
+                guard !cancelled else {
+                    completion(.failure(HostError.cancelled))
+                    return
+                }
+                guard ready else {
+                    completion(.failure(HostError.blockerUnavailable))
+                    return
+                }
+                attemptRestore()
+            }
+        } else {
+            attemptRestore()
+        }
+        return {
+            cancelled = true
+            fallbackCancel?()
+        }
+    }
+
+    // MARK: - NativePageLifecycleHost
+
+    func lifecycleState(of page: any PageNavigation) -> NativeTabLifecycleState? {
+        guard let chromium = page as? ChromiumPageNavigation,
+              !chromium.isClosed, chromium.nativeWindowID > 0 else { return nil }
+        var raw = BarkTabLifecycleSnapshot(stage: 0, protection_flags: 0, auto_discardable: 1)
+        let ok = withUnsafePointer(to: bridge) {
+            BarkReadTabLifecycleState($0, chromium.nativeWindowID, chromium.nativeTabID, &raw)
+        }
+        guard ok == 1 else { return nil }
+        let stage = NativeTabLifecycleStage(rawValue: raw.stage) ?? .live
+        return NativeTabLifecycleState(stage: stage,
+                                       protection: NativeTabProtection(rawValue: raw.protection_flags),
+                                       autoDiscardable: raw.auto_discardable != 0)
+    }
+
+    @discardableResult
+    func setAutoDiscardable(_ discardable: Bool, for page: any PageNavigation) -> Bool {
+        guard let chromium = page as? ChromiumPageNavigation,
+              !chromium.isClosed, chromium.nativeWindowID > 0 else { return false }
+        return withUnsafePointer(to: bridge) {
+            BarkSetTabAutoDiscardable($0, chromium.nativeWindowID, chromium.nativeTabID, discardable ? 1 : 0)
+        } == 1
+    }
+
+    @discardableResult
+    func discardPage(_ page: any PageNavigation) -> Bool {
+        guard let chromium = page as? ChromiumPageNavigation,
+              !chromium.isClosed, chromium.nativeWindowID > 0 else { return false }
+        return withUnsafePointer(to: bridge) {
+            BarkDiscardTab($0, chromium.nativeWindowID, chromium.nativeTabID)
+        } == 1
+    }
+
+    func showWakeSnapshot(_ imageData: Data, for page: any PageNavigation, in window: BrowserWindowState) {
+        guard let chromium = page as? ChromiumPageNavigation,
+              !chromium.isClosed, chromium.nativeWindowID > 0,
+              let mount = mounts[window.id], mount.model === window,
+              let image = NSImage(data: imageData) else { return }
+        mount.presenter.root.showWakeSnapshot(
+            image, for: ChromiumWindowRoot.Pane(client: chromium.nativeWindowID, tab: chromium.nativeTabID))
+    }
+
+    func dismissWakeSnapshot(for page: any PageNavigation, in window: BrowserWindowState) {
+        guard let chromium = page as? ChromiumPageNavigation,
+              let mount = mounts[window.id], mount.model === window else { return }
+        mount.presenter.root.dismissWakeSnapshot(
+            for: ChromiumWindowRoot.Pane(client: chromium.nativeWindowID, tab: chromium.nativeTabID))
+    }
 }

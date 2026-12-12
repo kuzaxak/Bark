@@ -8,6 +8,8 @@
 		<string>Bark shows your next meetings on Google Calendar favorites and lets you join them from the sidebar.</string>
 		<key>NSCalendarsFullAccessUsageDescription</key>
 		<string>Bark shows your next meetings on Google Calendar favorites and lets you join them from the sidebar.</string>
+		<key>NSScreenCaptureUsageDescription</key>
+		<string>Bark needs Screen Recording access so websites you approve can share a window or screen during calls.</string>
 		<key>CFBundleDocumentTypes</key>
 		<array>
 			<dict>

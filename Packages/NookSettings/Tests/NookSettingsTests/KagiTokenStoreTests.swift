@@ -87,6 +87,13 @@ struct KagiTokenStoreTests {
         #expect(store.loads == 1)
     }
 
+    @Test func kagiTokenStrippingIsCaseInsensitive() throws {
+        let upper = try #require(URL(string: "https://kagi.com/search?TOKEN=secret123&q=hello"))
+        let cleaned = KagiSession.withoutToken(upper)
+        #expect(cleaned.absoluteString == "https://kagi.com/search?q=hello")
+        #expect(KagiSession.token(fromPasted: "https://kagi.com/search?Token=abcDEF&q=%s") == "abcDEF")
+    }
+
     @Test func savingReplacesTheTokenWithoutReading() {
         let store = CountingKagiTokenStore(stored: "old")
         let suite = "NookKagiTokenTests-\(UUID())"

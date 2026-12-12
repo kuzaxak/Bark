@@ -411,7 +411,7 @@ public class SearchManager {
     }
 
     /// One key for a page however its URL was written: no scheme, `www.` or trailing slash.
-    private static func pageKey(_ url: URL) -> String {
+    nonisolated private static func pageKey(_ url: URL) -> String {
         var key = (url.host ?? "") + url.path + (url.query.map { "?" + $0 } ?? "")
         if key.hasPrefix("www.") { key.removeFirst(4) }
         if key.hasSuffix("/") { key.removeLast() }
@@ -637,7 +637,26 @@ public class SearchManager {
         } catch { return [] }
     }
 
+    private static func visuallyEqual(_ lhs: [SearchSuggestion], _ rhs: [SearchSuggestion]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            guard a == b else { return false }
+            switch (a.type, b.type) {
+            case (.folder(let lf), .folder(let rf)):
+                guard lf.title == rf.title, lf.detail == rf.detail, lf.spaceIcon == rf.spaceIcon else { return false }
+            case (.tab(let lt), .tab(let rt)):
+                guard lt.title == rt.title, lt.url == rt.url, lt.detail == rt.detail, lt.spaceIcon == rt.spaceIcon else { return false }
+            case (.action(let la), .action(let ra)):
+                guard la.title == ra.title, la.detail == ra.detail else { return false }
+            default:
+                break
+            }
+        }
+        return true
+    }
+
     private func updateSuggestionsIfNeeded(_ newSuggestions: [SearchSuggestion]) {
+        guard !Self.visuallyEqual(suggestions, newSuggestions) else { return }
         let shouldAnimate = shouldAnimateChange(from: suggestions, to: newSuggestions)
         
         if shouldAnimate {

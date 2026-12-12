@@ -61,6 +61,63 @@ public protocol NativePageHost: NativePageResourceOwner {
                  activeItemID: UUID?, in window: BrowserWindowState) -> Bool
 }
 
+/// Protection reasons reported by a Chromium-backed engine for an existing live tab.
+public struct NativeTabProtection: OptionSet, Sendable, Equatable {
+    public let rawValue: UInt32
+    public init(rawValue: UInt32) { self.rawValue = rawValue }
+    public static let visible            = NativeTabProtection(rawValue: 1 << 0)
+    public static let audio              = NativeTabProtection(rawValue: 1 << 1)
+    public static let pictureInPicture   = NativeTabProtection(rawValue: 1 << 2)
+    public static let capturingMedia     = NativeTabProtection(rawValue: 1 << 3)
+    public static let beforeUnload       = NativeTabProtection(rawValue: 1 << 4)
+    public static let devTools           = NativeTabProtection(rawValue: 1 << 5)
+    public static let notAutoDiscardable = NativeTabProtection(rawValue: 1 << 6)
+    public static let formDirty          = NativeTabProtection(rawValue: 1 << 7)
+}
+
+public enum NativeTabLifecycleStage: Int32, Sendable, Equatable {
+    case live = 0
+    case frozen = 1
+    case discarded = 2
+}
+
+public struct NativeTabLifecycleState: Sendable, Equatable {
+    public let stage: NativeTabLifecycleStage
+    public let protection: NativeTabProtection
+    public let autoDiscardable: Bool
+    public init(stage: NativeTabLifecycleStage, protection: NativeTabProtection, autoDiscardable: Bool) {
+        self.stage = stage
+        self.protection = protection
+        self.autoDiscardable = autoDiscardable
+    }
+}
+
+/// Optional engine extension that preserves full back/forward history across Cmd+Shift+T.
+@MainActor
+public protocol NativePageRestoreHost: NativePageHost {
+    func lastClosedRestoreID(for profile: Profile, in window: BrowserWindowState) -> Int32?
+    func restoreClosedPage(restoreID: Int32, for session: PageSession, profile: Profile,
+                           in window: BrowserWindowState,
+                           completion: @escaping @MainActor (Result<(page: any PageNavigation, restoredHistory: Bool), Error>) -> Void)
+        -> (@MainActor () -> Void)
+}
+
+/// Optional engine extension that inspects Chromium tab protection flags and performs
+/// history-preserving native discards.
+@MainActor
+public protocol NativePageLifecycleHost: NativePageHost {
+    func lifecycleState(of page: any PageNavigation) -> NativeTabLifecycleState?
+    @discardableResult func setAutoDiscardable(_ discardable: Bool, for page: any PageNavigation) -> Bool
+    @discardableResult func discardPage(_ page: any PageNavigation) -> Bool
+    func showWakeSnapshot(_ imageData: Data, for page: any PageNavigation, in window: BrowserWindowState)
+    func dismissWakeSnapshot(for page: any PageNavigation, in window: BrowserWindowState)
+}
+
+public extension NativePageLifecycleHost {
+    func showWakeSnapshot(_ imageData: Data, for page: any PageNavigation, in window: BrowserWindowState) {}
+    func dismissWakeSnapshot(for page: any PageNavigation, in window: BrowserWindowState) {}
+}
+
 /// A native host can settle a space intent without inferring the winner from
 /// discovery notifications. The browser still owns all prompt interactions.
 @MainActor
@@ -168,7 +225,9 @@ extension PageSession {
         nativeCreation = NativePageCreation(id: id, profileID: profile.id,
                                             windowID: window.id, cancel: nil, backgroundAdmission: backgroundAdmission)
         loadingState = .didStartProvisionalNavigation
-        let cancel = host.createPage(for: self, profile: profile, in: window) {
+        let restoreID = isPrivate ? nil : nativePendingRestoreID
+        nativePendingRestoreID = nil
+        let handleResult: @MainActor (Result<(page: any PageNavigation, restoredHistory: Bool), Error>) -> Void = {
             [weak self, weak window] result in
             // Retain the host through completion so rejected native owners can
             // be released even when their model/session has disappeared.
@@ -185,7 +244,7 @@ extension PageSession {
                     self.loadingState = .idle
                     self.finishNativePreparation(false)
                 }
-                if case .success(let page) = result { Self.releaseUnaccepted(page, through: host) }
+                if case .success(let created) = result { Self.releaseUnaccepted(created.page, through: host) }
                 return
             }
             if let allow = self.nativeCreation?.backgroundAdmission, !allow(),
@@ -193,12 +252,12 @@ extension PageSession {
                 self.nativeCreation = nil
                 self.loadingState = .idle
                 self.finishNativePreparation(false)
-                if case .success(let page) = result { Self.releaseUnaccepted(page, through: host) }
+                if case .success(let created) = result { Self.releaseUnaccepted(created.page, through: host) }
                 return
             }
             // Admission is pure in production; preserve any newer reentrant request.
             guard self.nativeCreation?.id == id else {
-                if case .success(let page) = result { Self.releaseUnaccepted(page, through: host) }
+                if case .success(let created) = result { Self.releaseUnaccepted(created.page, through: host) }
                 return
             }
             self.nativeCreation = nil
@@ -206,7 +265,8 @@ extension PageSession {
             case .failure(let error):
                 self.loadingState = .didFailProvisionalNavigation(error)
                 self.finishNativePreparation(false)
-            case .success(let page):
+            case .success(let created):
+                let page = created.page
                 guard page.profileID == profile.id else {
                     Self.releaseUnaccepted(page, through: host)
                     self.loadingState = .didFailProvisionalNavigation(URLError(.userAuthenticationRequired))
@@ -223,8 +283,19 @@ extension PageSession {
                     self.finishNativePreparation(false)
                     return
                 }
-                self.loadNativeTarget(target, through: page)
+                if !created.restoredHistory {
+                    self.loadNativeTarget(target, through: page)
+                }
                 self.finishNativePreparation(true)
+            }
+        }
+        let cancel: @MainActor () -> Void
+        if let restoreID, let restoreHost = host as? any NativePageRestoreHost {
+            cancel = restoreHost.restoreClosedPage(restoreID: restoreID, for: self, profile: profile, in: window,
+                                                   completion: handleResult)
+        } else {
+            cancel = host.createPage(for: self, profile: profile, in: window) { result in
+                handleResult(result.map { ($0, false) })
             }
         }
         // A host may complete synchronously before returning its cancel token.

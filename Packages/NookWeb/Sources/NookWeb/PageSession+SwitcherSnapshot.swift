@@ -38,6 +38,12 @@ extension PageSession {
                   let bytes, bytes.count <= 1_048_576,
                   let image = PlatformImage(data: bytes) else { return }
             self.switcherSnapshot = image
+            if !self.isPrivate, !self.isDetached, let store = self.controller?.tabSnapshots {
+                let id = self.itemID
+                Task.detached(priority: .utility) {
+                    _ = await store.save(pngData: bytes, for: id, isPrivate: false)
+                }
+            }
         }
         if !accepted, switcherCaptureInFlight == request { switcherCaptureInFlight = nil }
     }

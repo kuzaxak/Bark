@@ -38,7 +38,7 @@ public final class SiteRoutingManager {
 
     private func applyRule(to url: URL, _ route: (UUID) -> Bool) -> Bool {
         guard let rule = resolve(url: url), route(rule.targetSpaceId) else { return false }
-        logger.info("Route matched: \(url.host ?? "", privacy: .public) → space \(rule.targetSpaceId, privacy: .public)")
+        logger.info("Route matched: \(url.host ?? "", privacy: .private(mask: .hash)) → space \(rule.targetSpaceId, privacy: .private)")
         return true
     }
 
@@ -72,7 +72,7 @@ public final class SiteRoutingManager {
         let updated = settings.siteRoutingRules.compactMap { rule -> SiteRoutingRule? in
             guard !live.contains(rule.targetSpaceId) else { return rule }
             guard let heir = rule.legacyProfileId, live.contains(heir) else {
-                logger.info("Dropping routing rule for \(rule.domain, privacy: .public): its space is gone")
+                logger.info("Dropping routing rule for \(rule.domain, privacy: .private(mask: .hash)): its space is gone")
                 changed = true
                 return nil
             }

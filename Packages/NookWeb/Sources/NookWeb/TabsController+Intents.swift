@@ -214,8 +214,37 @@ extension TabsController {
                 guard admissionIsCurrent() else { return }
                 dropStaleSwitcherSnapshots()
             }
+            let lifecycleHost = nativePageHost as? any NativePageLifecycleHost
+            let wakingDiscarded = !session.isPrivate && (
+                session.isHibernated ||
+                session.navigation == nil ||
+                session.navigation.flatMap({ lifecycleHost?.lifecycleState(of: $0)?.stage == .discarded }) == true
+            )
+            session.isHibernated = false
+            let now = Date()
+            lastActiveAt[itemID] = now
+            if let previous { lastActiveAt[previous.itemID] = now }
             session.loadWebViewIfNeeded()
             guard admissionIsCurrent() else { return }
+            if wakingDiscarded, let lifecycleHost {
+                let snapshots = tabSnapshots
+                let wakingID = session.itemID
+                session.onFirstVisuallyNonEmptyPaint = { [weak self, weak session, weak window] in
+                    guard let self, let session, let window,
+                          let nav = session.navigation,
+                          let host = self.nativePageHost as? any NativePageLifecycleHost else { return }
+                    host.dismissWakeSnapshot(for: nav, in: window)
+                }
+                Task { @MainActor [weak self, weak session, weak window] in
+                    guard let data = await snapshots.load(itemID: wakingID),
+                          let self, let session, let window,
+                          window.selectedItemID == wakingID,
+                          let nav = session.navigation,
+                          nav.state.isLoading || (lifecycleHost.lifecycleState(of: nav)?.stage == .discarded),
+                          let host = self.nativePageHost as? any NativePageLifecycleHost else { return }
+                    host.showWakeSnapshot(data, for: nav, in: window)
+                }
+            }
             if session !== previous, !session.isPrivate {
                 tabEvents?.tabActivated(new: session, previous: previous)
                 guard admissionIsCurrent() else { return }
@@ -601,7 +630,17 @@ extension TabsController {
         }
         guard change != nil, var closedEntry else { return }
         closedEntry.pendingPages = pendingPages.isEmpty ? nil : pendingPages
-        for id in ids { endSession(id) }
+        for id in ids {
+            endSession(id)
+            lastActiveAt.removeValue(forKey: id)
+            keepAwakeItemIDs.remove(id)
+        }
+        if case .main = owner {
+            let snapshots = tabSnapshots
+            Task.detached(priority: .utility) {
+                for id in ids { await snapshots.remove(itemID: id) }
+            }
+        }
         switch owner {
         case .main:
             recordClosed(closedEntry, archived: archiving)
@@ -649,34 +688,48 @@ extension TabsController {
         })
     }
 
-    /// Restores the newest closed entry and selects it. A private window reopens from its own
-    /// in-memory history.
+    /// Restores the newest closed entry (preferring manual closes in the window's active space)
+    /// and selects it. A private window reopens from its own in-memory history.
     public func reopenLastClosed(in window: BrowserWindowState) {
         let owner = owner(of: window)
         let isPrivate = window.privateTree != nil
-        guard let entry = isPrivate ? window.privateClosed.last : device.newestClosed,
+        guard let entry = isPrivate
+                ? window.privateClosed.last
+                : device.newestClosed(preferringSpace: window.spaceID),
               let fallbackSpace = window.spaceID ?? tree(owner).orderedSpaces.first?.id else { return }
         // A pinned tab or favorite whose page was closed: reopen that page on the same item.
         if let page = entry.endedPage, let root = entry.items.first, tree(owner).item(root.id) != nil {
+            let restoreID = isPrivate ? nil : closedRestoreIDs.removeValue(forKey: root.id)
             if isPrivate {
                 window.privateClosed.removeLast()
+                window.privateClosed.removeAll { $0.endedPage != nil && $0.items.first?.id == root.id }
             } else {
-                dropLastClosed()
+                dropClosedEntry(entry)
+                // Prune older duplicate page-close records for the same pinned/favorite item.
+                dropClosed(containing: [root.id])
                 // A tab in a Tabs-section folder keeps its page as its own URL.
                 if tree.scope(of: root.id) == .synced || page.pendingSearch != nil { setOpenPage(root.id, page) }
             }
             if let query = page.pendingSearch {
                 ensureSession(for: root.id)?.stageNativeSearch(query, persist: false)
+            } else if let existing = session(for: root.id), existing.navigation != nil {
+                if existing.storableURL != page.url { existing.load(page.url) }
+            } else if let restoreID {
+                ensureSession(for: root.id)?.nativePendingRestoreID = restoreID
             }
             select(root.id, in: window)
             save()
             return
         }
-        guard perform(owner, "reopen", { try $0.reopen(entry, fallback: .tabs(spaceID: fallbackSpace)) }) != nil else { return }
+        guard perform(owner, "reopen", { try $0.reopen(entry, fallback: .tabs(spaceID: fallbackSpace)) }) != nil else {
+            // Drop an unreopenable entry so Cmd+Shift+T never permanently jams on the top item.
+            if isPrivate { window.privateClosed.removeLast() } else { dropClosedEntry(entry) }
+            return
+        }
         if isPrivate {
             window.privateClosed.removeLast()
         } else {
-            dropLastClosed()
+            dropClosedEntry(entry)
         }
         let restored = entry.items.map(\.id)
         for (id, page) in entry.pendingPages ?? [:] where restored.contains(id) {
@@ -684,12 +737,15 @@ extension TabsController {
                 if let query = page.pendingSearch { ensureSession(for: id)?.stageNativeSearch(query, persist: false) }
             } else if page.pendingSearch != nil { setOpenPage(id, page) }
         }
+        let firstTab = restored.first(where: { tree(owner).item($0)?.isFolder == false })
+        let restoreID = isPrivate ? nil : firstTab.flatMap { closedRestoreIDs.removeValue(forKey: $0) }
         // Older entries for the same items (a page close, then a delete) must not restore them twice.
         if !isPrivate { dropClosed(containing: Set(restored)) }
         for host in entry.items where host.isFolder || entry.items.contains(where: { $0.parent == .folder(itemID: host.id) }) {
             openFolder(host.id)
         }
-        if let firstTab = restored.first(where: { tree(owner).item($0)?.isFolder == false }) {
+        if let firstTab {
+            if let restoreID { ensureSession(for: firstTab)?.nativePendingRestoreID = restoreID }
             select(firstTab, in: window)
         }
     }
@@ -1157,7 +1213,17 @@ extension TabsController {
             onSpaceDeletionNotice?("This space couldn’t be deleted.")
             return
         }
-        for id in ids { endSession(id) }
+        for id in ids {
+            endSession(id)
+            lastActiveAt.removeValue(forKey: id)
+            keepAwakeItemIDs.remove(id)
+        }
+        if case .main = owner {
+            let snapshots = tabSnapshots
+            Task.detached(priority: .utility) {
+                for id in ids { await snapshots.remove(itemID: id) }
+            }
+        }
         if case .main = owner, !isAgent {
             for entry in closed { recordClosed(entry) }
         }
@@ -1216,9 +1282,23 @@ extension TabsController {
         if page.hasPlayingAudio || page.hasAudioContent { return .audio }
         if page.hasPiPActive { return .pictureInPicture }
         if isInMiniPlayer(page.itemID) { return .miniPlayer }
+        if page.keepAwake || keepAwakeItemIDs.contains(page.itemID) { return .keepAwake }
         switch section(of: page.itemID) {
         case .pinned, .favorites: return .pinned
         default: break
+        }
+        if let nav = page.navigation,
+           let lifecycleHost = nativePageHost as? any NativePageLifecycleHost,
+           let state = lifecycleHost.lifecycleState(of: nav) {
+            if state.protection.contains(.visible) { return .visible }
+            if state.protection.contains(.audio) { return .audio }
+            if state.protection.contains(.pictureInPicture) { return .pictureInPicture }
+            if state.protection.contains(.capturingMedia) { return .camera }
+            if state.protection.contains(.beforeUnload) { return .beforeUnload }
+            if state.protection.contains(.devTools) { return .devTools }
+            if state.protection.contains(.formDirty) { return .formDirty }
+            if state.protection.contains(.notAutoDiscardable) { return .pinned }
+            return nil
         }
         // Chromium's current bridge does not establish capture, uploads or unsaved work.
         return .unknownNativeActivity
@@ -1227,9 +1307,23 @@ extension TabsController {
     @discardableResult
     public func unloadAllHidden() -> InactiveUnloadResult {
         var result = InactiveUnloadResult()
+        let lifecycleHost = nativePageHost as? any NativePageLifecycleHost
         for page in sessions where !page.isUnloaded {
+            if let nav = page.navigation, let state = lifecycleHost?.lifecycleState(of: nav),
+               state.stage == .discarded {
+                continue
+            }
             if let reason = inactiveUnloadProtectionReason(for: page) {
                 result.retained[reason, default: 0] += 1
+                continue
+            }
+            if let nav = page.navigation, let lifecycleHost,
+               lifecycleHost.lifecycleState(of: nav) != nil {
+                if discardSession(page, through: lifecycleHost) {
+                    result.unloaded += 1
+                } else {
+                    result.notReleased += 1
+                }
                 continue
             }
             page.unload()
@@ -1311,14 +1405,14 @@ extension TabsController {
 
 /// Retention reasons, including an explicit boundary for engines without activity reporting.
 public enum InactiveUnloadProtection: String, Hashable {
-    case visible, audio, pictureInPicture, miniPlayer, camera, microphone, pinned, unknownNativeActivity
+    case visible, audio, pictureInPicture, miniPlayer, camera, microphone, pinned, keepAwake, formDirty, devTools, beforeUnload, unknownNativeActivity
 }
 
 /// Counts of live tabs considered by a bulk action. Already unloaded tabs are absent.
 public struct InactiveUnloadResult: Equatable {
-    public fileprivate(set) var unloaded = 0
-    public fileprivate(set) var retained: [InactiveUnloadProtection: Int] = [:]
-    public fileprivate(set) var notReleased = 0
+    public internal(set) var unloaded = 0
+    public internal(set) var retained: [InactiveUnloadProtection: Int] = [:]
+    public internal(set) var notReleased = 0
 
     public var kept: Int { retained.values.reduce(notReleased, +) }
 }

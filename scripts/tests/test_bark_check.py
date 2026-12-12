@@ -171,6 +171,25 @@ class ArchitectureTests(unittest.TestCase):
                 component.assert_called_once_with(app)
                 fail.assert_not_called()
 
+    def test_release_shell_persistent_derived_data_and_jobs(self):
+        fail = Mock(side_effect=AssertionError("The shell check must not select an engine"))
+        run = Mock()
+        unregister = Mock()
+        component = Mock()
+        cache = self.root / "persistent-derived-data"
+        with patch.dict(self.cli, {"pinned_engine": fail, "native_architecture": fail,
+                                   "run": run, "verify_xcode_component": component,
+                                   "unregister_unsigned_shell": unregister}), \
+                patch.object(self.cli["platform"], "system", return_value="Darwin"), \
+                patch.dict(os.environ, {"BARK_XCODE_JOBS": "4"}), \
+                patch("sys.argv", [str(CLI), "shell", "--arch", "x86_64", "--derived-data", str(cache)]):
+            self.cli["main"]()
+        arguments = run.call_args_list[0].args
+        self.assertEqual(arguments[arguments.index("-derivedDataPath") + 1], cache.resolve())
+        self.assertEqual(arguments[arguments.index("-jobs") + 1], "4")
+        self.assertTrue(cache.is_dir())
+        fail.assert_not_called()
+
     def test_explicit_cross_architecture_verification_remains_available(self):
         calls = self.invoke(["verify", "--arch", "x86_64", "--require-official", str(self.app)], "arm64")
         self.assertEqual(calls["pinned_engine"].call_args.args[2:], ("x86_64", True))

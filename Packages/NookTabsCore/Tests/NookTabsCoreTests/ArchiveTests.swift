@@ -77,4 +77,39 @@ struct ArchiveTests {
         #expect(device.closed == [manual])
         #expect(device.archived?.count == DeviceState.archivedLimit - 2)
     }
+
+    @Test func newestClosedPreferringSpacePrioritizesManualClosesInActiveSpace() {
+        var f = Fixture()
+        let spaceB = UUID()
+        _ = f.tree.createSpace(id: spaceB, name: "Space B", icon: "star", accentHex: "#123456", after: f.spaceA, now: fixedNow)
+        let tabsA = Parent.tabs(spaceID: f.spaceA)
+        let tabsB = Parent.tabs(spaceID: spaceB)
+        func entry(_ name: String, in parent: Parent, at offset: TimeInterval) -> ClosedEntry {
+            let id = f.tab(name, in: parent)
+            return ClosedEntry(items: [f.tree.item(id)!], section: parent, closedAt: fixedNow.addingTimeInterval(offset))
+        }
+        var device = DeviceState()
+        let manualA = entry("manual A", in: tabsA, at: 10)
+        let manualB = entry("manual B", in: tabsB, at: 20)
+        let archivedA = entry("archived A", in: tabsA, at: 30)
+        let archivedB = entry("archived B", in: tabsB, at: 40)
+        device.pushClosed(manualA)
+        device.pushClosed(manualB)
+        device.pushArchived(archivedA)
+        device.pushArchived(archivedB)
+
+        // Active space A picks manualA even though manualB and archived entries are newer.
+        #expect(device.newestClosed(preferringSpace: f.spaceA) == manualA)
+        let droppedA = device.dropClosedEntry(manualA)
+        #expect(droppedA)
+        // After manualA is gone, falls back to manualB before archivedA.
+        #expect(device.newestClosed(preferringSpace: f.spaceA) == manualB)
+        let droppedB = device.dropClosedEntry(manualB)
+        #expect(droppedB)
+        // Once all manual closes are gone, prefers archived in active space A over newer archivedB.
+        #expect(device.newestClosed(preferringSpace: f.spaceA) == archivedA)
+        let droppedArchA = device.dropClosedEntry(archivedA)
+        #expect(droppedArchA)
+        #expect(device.newestClosed(preferringSpace: f.spaceA) == archivedB)
+    }
 }

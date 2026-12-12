@@ -504,7 +504,10 @@ final class ChromiumApplication: ChromiumStartupBridge {
             self.appMenu = appMenu
             let menuShortcuts: [ChromiumAppMenu.Command: ShortcutAction] = [
                 .quit: .closeBrowser, .newTab: .newTab, .focusAddress: .focusAddressBar, .closeTab: .closeTab,
+                .reopenClosedTab: .undoCloseTab,
                 .history: .viewHistory, .downloads: .viewDownloads, .toggleSidebar: .toggleSidebar, .toggleToolbar: .toggleTopBarAddressView,
+                .toggleAIAssistant: .toggleAIAssistant, .commandBar: .openCommandPalette, .addSplitView: .addSplitView,
+                .nextSpace: .nextSpace, .previousSpace: .previousSpace, .manageExtensions: .manageExtensions,
             ]
             let showMenuKeys = { [weak appMenu, weak shortcuts] in
                 guard let appMenu, let shortcuts else { return }
