@@ -166,6 +166,9 @@ python3 scripts/bark-check.py launch build/Bark.app
 
 `build` creates its output directory, compiles the Release shell, stages the pinned engine and signs the app locally. A successful rebuild replaces `build/Bark.app` after verification. Quit that copy before replacing it. Temporary compilation, staging and signing files are removed at the end of each build. Use `--output /path/to/Bark.app` to choose a different destination. Local signing leaves notarization to the distribution workflow.
 
+To package the developer icon, run `python3 scripts/bark-check.py build --dev --output build/dev/Bark.app`.
+Packaging uses the standard Bark icon by default, including for a Debug shell and for release builds.
+
 #### Verify a signed app on another Mac
 
 To verify an existing signed app, use `python3 scripts/bark-check.py verify /path/to/Bark.app`.

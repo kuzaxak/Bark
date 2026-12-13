@@ -703,6 +703,9 @@ def point_upgrade_case(work, fixtures, arch):
     check('point upgrade preserves exact engine revision and version',
           info.get('SCMRevision') == revision and info.get('BarkChromiumVersion') == version and
           info.get('CFBundleShortVersionString') == '1.5.4', info)
+    check('the shipping plist points to the generated application icon',
+          info.get('CFBundleIconFile') == 'app.icns' and 'CFBundleIconName' not in info and
+          (output / 'Contents/Resources/app.icns').read_bytes().startswith(b'icns'))
 
     log = work / 'point-launch.log'
     log.touch()
@@ -776,6 +779,7 @@ def fake_engine_build(root, framework_lib, engine_info=ENGINE_PLIST):
     version = engine_info['CFBundleShortVersionString']
     versioned_framework(engine / 'Frameworks', framework_lib, version)
     shutil.copytree(APP_RESOURCES, engine / 'Resources')
+    (engine / 'Resources/app.icns').write_bytes(b'fixture engine icon')
     (build / 'Bark Packaging/signing').mkdir(parents=True)
     (build / 'Bark Packaging/sign_chrome.py').write_text('import signing\n')
     (build / 'Bark Packaging/signing/__init__.py').write_text('')
@@ -821,6 +825,7 @@ def make_inputs(root, shim, framework_lib, shell_lib, writable=True, architectur
     shutil.copy2(shim, app / 'MacOS/Bark')
     write_plist(app / 'Info.plist', **engine_info, **XCODE_ONLY_KEYS, BarkEngineSDKResource='BarkEngineSDK.sha256')
     shutil.copytree(APP_RESOURCES, app / 'Resources')
+    (app / 'Resources/app.icns').write_bytes(b'legacy app icon')
 
     products = root / 'products'
     framework = shell_framework(products, shell_lib)

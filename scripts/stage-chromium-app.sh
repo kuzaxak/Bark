@@ -139,6 +139,12 @@ if 'CFBundleIconFile' in app:
     require_resource(app['CFBundleIconFile'], 'CFBundleIconFile', icns_fallback=True)
 if 'CFBundleIconName' in app:
     require_resource('Assets.car', 'CFBundleIconName')
+elif any(
+    'UTTypeIcons' in declaration
+    for key in ('UTImportedTypeDeclarations', 'UTExportedTypeDeclarations')
+    for declaration in app.get(key, [])
+):
+    require_resource('Assets.car', 'UTTypeIcons')
 for document_type in app.get('CFBundleDocumentTypes', []):
     if 'CFBundleTypeIconFile' in document_type:
         require_resource(document_type['CFBundleTypeIconFile'], 'CFBundleTypeIconFile', icns_fallback=True)
@@ -258,8 +264,13 @@ if [[ $# -ge 2 && $# -le 4 && $1 == --check-signed ]]; then
   echo "One libnook_adblock.dylib, every Mach-O signed, and the engine's entitlements plus the declared additions: $2"
   exit 0
 fi
+APP_ICON=01-bark-original
+if [[ ${1:-} == --dev ]]; then
+  APP_ICON=bark-dev-icon
+  shift
+fi
 if [[ $# != 4 && $# != 5 ]]; then
-  echo 'usage: bash scripts/stage-chromium-app.sh [--arch x86_64|arm64] <app-target Bark.app> <engine artifact directory> <native-products-directory> <new-output.app> [<Additions.plist>]' >&2
+  echo 'usage: bash scripts/stage-chromium-app.sh [--arch x86_64|arm64] [--dev] <app-target Bark.app> <engine artifact directory> <native-products-directory> <new-output.app> [<Additions.plist>]' >&2
   echo '       bash scripts/stage-chromium-app.sh [--arch x86_64|arm64] --check-engine <engine artifact directory>' >&2
   echo '       bash scripts/stage-chromium-app.sh [--arch x86_64|arm64] --check-signed <signed Bark.app> [<Additions.plist> [<engine artifact directory>]]' >&2
   exit 2
@@ -347,6 +358,23 @@ trap '/bin/rm -rf "$OUTPUT" "$PACKAGING"' EXIT
 APP_INFO="$OUTPUT/Contents/Info.plist"
 if [[ $(plist "$APP_INFO" CFBundleIdentifier) == ee.qdo.bark.build ]]; then
   python3 -B "$REPO/scripts/bark_outer_info.py" "$APP_INFO" "$ENGINE_INFO"
+  # Use the approved raster at full resolution and derive the smaller Finder/Dock representations.
+  ICON_SOURCE="$REPO/ChromiumApp/AppIcons/$APP_ICON.png"
+  RESOURCES="$OUTPUT/Contents/Resources"
+  ICONSET="$RESOURCES/Bark.iconset"
+  /bin/mkdir "$ICONSET"
+  for size in 16 32 128 256 512; do
+    /usr/bin/sips -z "$size" "$size" "$ICON_SOURCE" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  done
+  for size in 16 32 128 256; do
+    doubled=$((size * 2))
+    /usr/bin/sips -z "$doubled" "$doubled" "$ICON_SOURCE" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  /bin/cp "$ICON_SOURCE" "$ICONSET/icon_512x512@2x.png"
+  /usr/bin/iconutil --convert icns --output "$RESOURCES/app.icns" "$ICONSET"
+  /bin/rm -r "$ICONSET"
+elif [[ $APP_ICON == bark-dev-icon ]]; then
+  refuse '--dev requires the Bark Xcode build component'
 fi
 [[ $(plist "$APP_INFO" CFBundleIdentifier) == ee.qdo.bark ]] || refuse 'App bundle identifier must be exactly ee.qdo.bark'
 [[ $(plist "$APP_INFO" NSPrincipalClass) == BrowserCrApplication ]] ||
@@ -363,7 +391,8 @@ for framework in "$ENGINE_FRAMEWORK" "$PRODUCTS/"*.framework "$PRODUCTS/PackageF
   [[ -d "$framework" ]] || continue
   name=$(basename "$framework")
   [[ ! -e "$OUTPUT/Contents/Frameworks/$name" ]] || refuse "Framework collision: $name"
-  /usr/bin/ditto "$framework" "$OUTPUT/Contents/Frameworks/$name"
+  # Copy symlinks before restoring permissions on read-only SDK directories.
+  /bin/cp -pPR "$framework" "$OUTPUT/Contents/Frameworks/$name"
   # The engine artifact is read-only and signing rewrites what is staged from it.
   /bin/chmod -R u+w "$OUTPUT/Contents/Frameworks/$name"
 done

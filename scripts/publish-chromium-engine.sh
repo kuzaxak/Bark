@@ -122,7 +122,12 @@ def artwork(info, resources, additional_documents=()):
     icons = [info.get("CFBundleIconFile")]
     icons += [entry.get("CFBundleTypeIconFile")
               for entry in [*info.get("CFBundleDocumentTypes", ()), *additional_documents]]
-    names = {"Assets.car"} if "CFBundleIconName" in info else set()
+    has_document_icons = any(
+        "UTTypeIcons" in declaration
+        for key in ("UTImportedTypeDeclarations", "UTExportedTypeDeclarations")
+        for declaration in info.get(key, ())
+    )
+    names = {"Assets.car"} if "CFBundleIconName" in info or has_document_icons else set()
     for icon in icons:
         if icon is None:
             continue

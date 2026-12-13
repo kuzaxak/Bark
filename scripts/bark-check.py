@@ -650,7 +650,9 @@ def check_release_shell(architecture, derived_data=None):
     print(f"Built and verified the unsigned {architecture} Bark Release shell.")
 
 
-def build_candidate(engine, output, identity, architecture, release_info=None, icloud_profile=None):
+def build_candidate(engine, output, identity, architecture, release_info=None, icloud_profile=None, *, dev=False):
+    if dev and release_info:
+        raise ValueError("--dev cannot be combined with release settings.")
     if not identity:
         raise ValueError("Supply --identity or BARK_SIGN_IDENTITY for local Developer ID signing.")
     if icloud_profile is not None:
@@ -670,7 +672,8 @@ def build_candidate(engine, output, identity, architecture, release_info=None, i
             source = shell_source_digest(REPO)
             run(*release_shell_build_args(derived, architecture))
             verify_xcode_component(unsigned)
-            run("/bin/bash", STAGE, "--arch", architecture, unsigned, engine, products, stage / "Bark.app",
+            stage_mode = ("--dev",) if dev else ()
+            run("/bin/bash", STAGE, "--arch", architecture, *stage_mode, unsigned, engine, products, stage / "Bark.app",
                 REPO / "ChromiumApp/Additions.plist")
             if shell_source_digest(REPO) != source:
                 raise ValueError("Bark shell source inputs changed during the build. Run the build again.")
@@ -724,6 +727,7 @@ def main():
             sub.add_argument("--archive", type=Path, metavar="FILE", help="write a verified gzip tar archive to a new file")
         elif command == "build":
             sub.add_argument("--output", type=Path, default=REPO / "build/Bark.app")
+            sub.add_argument("--dev", action="store_true", help="stage the developer app icon for a local build")
             sub.add_argument("--identity", default=os.environ.get("BARK_SIGN_IDENTITY"),
                              help="local Developer ID Application signing identity")
             sub.add_argument("--icloud-profile", type=Path, help="opt in with a Developer ID profile for Bark")
@@ -782,7 +786,8 @@ def main():
                 if args.install:
                     install_engine(engine, architecture, require_official)
             elif args.command == "build":
-                build_candidate(engine, args.output, args.identity, architecture, release_info, args.icloud_profile)
+                build_candidate(engine, args.output, args.identity, architecture, release_info, args.icloud_profile,
+                                dev=args.dev)
             elif args.command == "dmg":
                 app = args.app.resolve(strict=True)
                 with app_output_lock(app):

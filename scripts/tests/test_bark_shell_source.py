@@ -193,7 +193,7 @@ class SourceTests(unittest.TestCase):
 
 
 class BuildContractTests(unittest.TestCase):
-    def build(self, *, release, changed):
+    def build(self, *, release, changed, dev=False):
         cli = runpy.run_path(str(SCRIPTS / "bark-check.py"))["main"].__globals__
         with TemporaryDirectory() as directory:
             output = Path(directory).resolve() / "Bark.app"
@@ -215,6 +215,7 @@ class BuildContractTests(unittest.TestCase):
                     derived = Path(args[args.index("-derivedDataPath") + 1])
                     unsigned = derived / "Build/Products/Release/Bark.app"
                 elif command == "/bin/bash":
+                    self.assertEqual("--dev" in args, dev)
                     staged = Path(args[-2])
                     (staged / "Contents").mkdir(parents=True)
                     (staged / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "ee.qdo.bark"}))
@@ -242,14 +243,20 @@ class BuildContractTests(unittest.TestCase):
                 else:
                     cli["build_candidate"](Path("Engine"), output, "Fixture ID", "x86_64", {} if not release else {
                         "CFBundleVersion": "42"
-                    })
+                    }, dev=dev)
                     install.assert_called_once_with(signed, output, "ee.qdo.bark")
                     self.assertEqual(configure.call_count, int(release))
 
-    def test_developer_and_release_paths_seal_identity_before_signing(self):
-        for release in (False, True):
-            with self.subTest(release=release):
-                self.build(release=release, changed=False)
+    def test_local_dev_and_release_paths_seal_identity_before_signing(self):
+        for release, dev in ((False, False), (False, True), (True, False)):
+            with self.subTest(release=release, dev=dev):
+                self.build(release=release, changed=False, dev=dev)
+
+    def test_dev_rejects_release_settings(self):
+        cli = runpy.run_path(str(SCRIPTS / "bark-check.py"))["main"].__globals__
+        with self.assertRaisesRegex(ValueError, "--dev cannot be combined with release settings"):
+            cli["build_candidate"](Path("Engine"), Path("Bark.app"), "Fixture ID", "x86_64",
+                                   {"CFBundleVersion": "42"}, dev=True)
 
     def test_changed_build_inputs_do_not_get_signed(self):
         self.build(release=False, changed=True)
