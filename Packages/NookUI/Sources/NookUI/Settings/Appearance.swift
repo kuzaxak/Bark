@@ -28,6 +28,11 @@ public struct SettingsAppearanceTab: View {
             #if os(macOS)
             Section("Layout") {
                 Toggle("Show Toolbar", isOn: $settings.topBarAddressView)
+                Picker("Browser message placement", selection: $settings.browserMessagePlacement) {
+                    Text("Below address").tag(BrowserMessagePlacement.belowAddress)
+                    Text("Page edge").tag(BrowserMessagePlacement.pageEdge)
+                    Text("Address chip").tag(BrowserMessagePlacement.addressChip)
+                }
                 Toggle("Show previews when hovering favorites", isOn: $settings.favoritePreviews)
                 Toggle("Show unread mail on favorites", isOn: $settings.favoriteMeetingsAndMail)
                 Toggle("Translucent space themes", isOn: $settings.themeTranslucency)

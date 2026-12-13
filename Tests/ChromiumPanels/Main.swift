@@ -1,6 +1,11 @@
 import AppKit
 import SwiftUI
 
+/// Only the pane identity is needed to compile the native panel host in isolation.
+enum ChromiumWindowRoot {
+    struct Pane: Equatable { let client: Int32; let tab: Int32 }
+}
+
 private struct PanelFixture: View {
     var body: some View { Text("Panel").frame(width: 264, height: 200) }
 }
@@ -8,12 +13,15 @@ private final class FlippedRoot: NSView {
     override var isFlipped: Bool { true }
 }
 /// Stands in for the host-mode window root: it lays out the page frame itself.
-private final class HostRoot: NSView, ChromiumPanelHost {
+private final class HostRoot: NSView, ChromiumPanelHost, ChromiumPageMessageHost {
     let pageFrame = FlippedRoot(frame: NSRect(x: 247, y: 10, width: 743, height: 680))
+    let browserMessageLayout = ChromiumPageMessageLayout()
+    var acceptsMessages = true
     override var isFlipped: Bool { true }
     override init(frame: NSRect) { super.init(frame: frame); addSubview(pageFrame) }
     required init?(coder: NSCoder) { nil }
     func panelContainer(for fill: ChromiumPanelFill) -> NSView { fill == .window ? self : pageFrame }
+    func browserMessageContainer(for pane: ChromiumWindowRoot.Pane?) -> NSView? { acceptsMessages ? pageFrame : nil }
 }
 
 @main @MainActor
@@ -67,8 +75,45 @@ private enum Checks {
         anchor.stop(); anchor.stop()
         first.close()
         hostRootPlacesPanels()
+        messagePanelKeepsAnOversizedCardReachable()
         print("Native panel: bounded frame/input, ancestor hide, reparent and close cleanup PASS; windows never shown")
         print("Native panel in a host root: page, fitted and window panels placed by the root whatever the sidebar does PASS")
+    }
+
+    static func messagePanelKeepsAnOversizedCardReachable() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let root = HostRoot(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
+        window.contentView = root
+        let anchor = ChromiumPageMessagePanel<PanelFixture>.Anchor(frame: .zero)
+        root.addSubview(anchor)
+        let id = UUID()
+        anchor.setContent(PanelFixture(), id: id, pane: nil)
+        precondition(root.pageFrame.subviews.last?.frame.height == 200)
+
+        root.pageFrame.frame.size.height = 100
+        root.browserMessageLayout.update()
+        guard let scroll = root.pageFrame.subviews.last as? NSScrollView, let card = scroll.documentView else {
+            preconditionFailure("An oversized message must scroll inside its pane")
+        }
+        precondition(scroll.frame.maxY == 88 && scroll.frame.height == 76 && card.frame.height == 200)
+        let distanceFromBottom = card.isFlipped ? card.bounds.maxY - scroll.documentVisibleRect.maxY :
+            scroll.documentVisibleRect.minY - card.bounds.minY
+        precondition(abs(distanceFromBottom) <= 1, "The action side of an oversized card is visible first")
+
+        root.acceptsMessages = false
+        root.browserMessageLayout.update()
+        precondition(root.pageFrame.subviews.isEmpty, "A retired or crashed pane removes its panel")
+        root.acceptsMessages = true
+        root.browserMessageLayout.update()
+        precondition(root.pageFrame.subviews.last is NSScrollView)
+
+        window.close()
+        root.browserMessageLayout.update()
+        anchor.setContent(PanelFixture(), id: id, pane: nil)
+        precondition(root.pageFrame.subviews.isEmpty, "A closed owner cannot remount a message")
+        print("Native message panel: bounded overflow, action row visible, pane restore and window close PASS")
     }
 
     /// In host mode the sidebar holding the anchors may sit outside the window; panels still go

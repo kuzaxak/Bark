@@ -146,6 +146,8 @@ public protocol PageNavigation: AnyObject {
     /// selects or reloads a page. nil means unavailable, busy or cancelled.
     func capturePageText() async -> (title: String, body: String)?
     var supportsTranslation: Bool { get }
+    /// Engine window identity for live document messages, including detached pages.
+    var browserMessageOwner: Int32? { get }
     /// Mutation batches for the current translation; nil aborts and restores.
     var onTranslationNodes: (([PageTranslationNode]?) -> Void)? { get set }
     /// False means unsupported/refused with no callback. Accepted calls finish once.
@@ -171,6 +173,7 @@ extension PageNavigation {
     public func applyBlockingPolicy(_ policy: ContentBlockerManager.NetworkPagePolicy) -> Bool { false }
     public func clearBackForwardCache() -> Bool { false }
     public var supportsTranslation: Bool { false }
+    public var browserMessageOwner: Int32? { nil }
     public var onTranslationNodes: (([PageTranslationNode]?) -> Void)? { get { nil } set {} }
     public func translate(_ command: PageTranslationCommand,
         completion: @escaping @MainActor (PageTranslationResult?) -> Void) -> Bool { false }

@@ -22,7 +22,7 @@ struct URLBarView: View {
     @Environment(\.chromiumSiteControlsAnchor) private var siteControlsAnchor
     @Environment(\.chromiumExtensionActions) private var nativeExtensions
     @State private var isHovering: Bool = false
-    @State private var showCheckmark: Bool = false
+    @Environment(\.chromiumAddressMessage) private var browserMessage
     @State private var isEditing = false
     @State private var addressText = ""
     @State private var selectedSuggestion: SearchManager.SearchSuggestion?
@@ -138,15 +138,7 @@ struct URLBarView: View {
                                     .font(NookDesign.Font.bodyRegular)
                                     .lineLimit(1)
                                 }
-                                if let session, session.translationOffer != nil, !session.isTranslated {
-                                    Button("Translation Available") { session.toggleTranslation() }
-                                        .buttonStyle(.plain)
-                                        .font(NookDesign.Font.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .pointerStyle(.link)
-                                        .help(browserManager.help("Translate Page", shortcut: .translatePage))
-                                }
+
                             }
                         }
                     } else {
@@ -174,12 +166,12 @@ struct URLBarView: View {
 
                 // Copy link button (show on hover when tab is selected)
                 if !isEditing, isHovering, let session {
-                    Button("Copy URL", systemImage: showCheckmark ? "checkmark" : "link") {
+                    Button("Copy URL", systemImage: copyFeedback(for: session) ? "checkmark" : "link") {
                         guard let nativeWindow = windowState.window, nativeWindow === NSApp.keyWindow,
                               browserManager.frontPage(in: windowState) === session,
                               let navigation = session.navigation,
                               browserManager.tabs.nativePageHost?.isNativeSelection(navigation, in: windowState) == true else { return }
-                        copyURLToClipboard(session.url.absoluteString)
+                        browserManager.copyURL(of: session, in: windowState)
                     }
                     .help(browserManager.help("Copy URL", shortcut: .copyCurrentURL))
                     .labelStyle(.iconOnly)
@@ -187,6 +179,11 @@ struct URLBarView: View {
                     .buttonStyle(NookIconButtonStyle(size: NookDesign.Size.addressButton, radius: NookDesign.Radius.sm, foreground: .secondary))
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     .contentTransition(.symbolEffect(.replace))
+                }
+
+                if let browserMessage, browserMessage.placement == .addressChip {
+                    ChromiumAddressMessageChip(presentation: browserMessage)
+                        .environment(\.colorScheme, browserMessage.colorScheme)
                 }
 
                 // Pinned extension buttons + library button
@@ -543,29 +540,9 @@ struct URLBarView: View {
             return cleanHost
         }
     
-    private func copyURLToClipboard(_ urlString: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(urlString, forType: .string)
-        
-        // Show checkmark icon briefly
-        withAnimation(NookDesign.Motion.standard) {
-            showCheckmark = true
-        }
-        
-        // Show toast notification
-        windowState.isShowingCopyURLToast = true
-        
-        // Reset checkmark after 1 second
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            withAnimation(NookDesign.Motion.standard) {
-                showCheckmark = false
-            }
-        }
-        
-        // Hide toast after 2 seconds
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            windowState.isShowingCopyURLToast = false
-        }
+    private func copyFeedback(for page: PageSession) -> Bool {
+        guard let status = windowState.browserStatus else { return false }
+        return status.icon == "link" && status.page == page.browserMessageOrigin
     }
 }
 
@@ -669,6 +646,7 @@ struct AddressOutsideClickRegion: NSViewRepresentable {
 struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
     let width: CGFloat
     var centered = false
+    var passiveBelowAddress = false
     var isPresented = true
     var canPresent: (NSWindow) -> Bool = { _ in true }
     var onWindowBounds: ((CGRect) -> Void)?
@@ -677,12 +655,15 @@ struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
 
     final class Hosting: NSHostingView<Content> {
         var onLayout: (() -> Void)?
+        var isPassive = false
+        override func hitTest(_ point: NSPoint) -> NSView? { isPassive ? nil : super.hitTest(point) }
         override func layout() { super.layout(); onLayout?() }
     }
     final class Anchor: NSView {
         var panelContent: Content?
         var panelWidth: CGFloat = 440
         var centered = false
+        var passiveBelowAddress = false
         var isPresented = true
         var canPresent: (NSWindow) -> Bool = { _ in true }
         var onWindowBounds: ((CGRect) -> Void)?
@@ -758,20 +739,24 @@ struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
                 host.onLayout = { [weak self] in self?.updatePanel() }
                 hostingView = host
             }
+            host.isPassive = passiveBelowAddress
             // Attach before measuring `fittingSize` so SwiftUI realizes backing layers
             // with the window's Retina `backingScaleFactor` rather than detached 1x.
             if host.superview == nil {
                 wasPresented = true
                 root.addSubview(host, positioned: .above, relativeTo: nil)
             }
-            let width = min(panelWidth, max(0, rootBounds.width - 16))
-            let available = max(0, rootBounds.height - 16)
-            let height = min(host.fittingSize.height, available)
+            let fit = host.fittingSize
+            let width = min(passiveBelowAddress ? min(fit.width, panelWidth) : panelWidth, max(0, rootBounds.width - 16))
             let anchorRect = root.convert(bounds, from: self)
             let x = centered ? rootBounds.midX - width / 2
                 : min(max(rootBounds.minX + 8, anchorRect.minX), max(rootBounds.minX + 8, rootBounds.maxX - width - 8))
-            let top = centered ? max(8, (rootBounds.height - min(560, available)) / 2)
-                : (root.isFlipped ? anchorRect.minY - rootBounds.minY : rootBounds.maxY - anchorRect.maxY)
+            let anchorTop = root.isFlipped ? anchorRect.minY - rootBounds.minY : rootBounds.maxY - anchorRect.maxY
+            let available = max(0, rootBounds.height - 16)
+            let top = passiveBelowAddress ? anchorTop + anchorRect.height + NookDesign.Spacing.xs
+                : centered ? max(8, (rootBounds.height - min(560, available)) / 2) : anchorTop
+            let height = min(fit.height, passiveBelowAddress ? max(0, available - top) : available)
+            if passiveBelowAddress && (width <= 0 || height <= 0) { retirePanel(); return }
             let clampedTop = min(max(8, top), max(8, rootBounds.height - height - 8))
             let y = root.isFlipped ? rootBounds.minY + clampedTop : rootBounds.maxY - clampedTop - height
             let rawFrame = NSRect(x: x, y: y, width: width, height: height)
@@ -800,6 +785,7 @@ struct AddressAnchoredPanel<Content: View>: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ anchor: Anchor, context: Context) {
         anchor.panelWidth = width; anchor.centered = centered; anchor.isPresented = isPresented
+        anchor.passiveBelowAddress = passiveBelowAddress
         anchor.canPresent = canPresent; anchor.onWindowBounds = onWindowBounds; anchor.onRetire = onRetire
         anchor.setContent(content())
     }

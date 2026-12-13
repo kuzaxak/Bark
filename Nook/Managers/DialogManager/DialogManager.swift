@@ -10,8 +10,8 @@ import Observation
 import NookSettings
 import AppKit
 import SwiftUI
-import Garnish
 import NookDesign
+import NookUI
 
 @MainActor
 @Observable
@@ -238,6 +238,7 @@ struct StandardDialog<Header: View, Content: View, Footer: View>: View {
 }
 
 struct DialogHeader: View {
+    @Environment(\.chromiumDialogAccent) private var owningAccent
     @EnvironmentObject var gradientColorManager: GradientColorManager
     let icon: String
     let title: String
@@ -249,39 +250,30 @@ struct DialogHeader: View {
         self.subtitle = subtitle
     }
     var body: some View {
+        let accent = owningAccent ?? gradientColorManager.accentColor
         HStack(spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(gradientColorManager.accentColor.opacity(0.1))
+                    .fill(accent.opacity(0.1))
                     .frame(width: 48, height: 48)
 
                 Image(systemName: icon)
                     .font(NookDesign.Font.titleLarge)
-                    .foregroundStyle(gradientColorManager.accentColor).frame(
+                    .foregroundStyle(accent).frame(
                         width: 48,
                         height: 48
                     )
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(NookDesign.Font.heading)
-                    .foregroundStyle(.primary)
-
-                if let subtitle = subtitle {
-                    Text(subtitle)
-                        .font(NookDesign.Font.body)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .multilineTextAlignment(.leading)
+            BrowserMessageTypography(title: Text(verbatim: title), detail: subtitle.map { Text(verbatim: $0) },
+                                     isDialog: true)
         }
         .padding(.top, 8)
     }
 }
 
 struct DialogFooter: View {
-    @Environment(\.colorScheme) var colorScheme
+    @Environment(\.chromiumDialogAccent) private var owningAccent
     @EnvironmentObject var gradientColorManager: GradientColorManager
     let leftButton: DialogButton?
     let rightButtons: [DialogButton]
@@ -293,53 +285,27 @@ struct DialogFooter: View {
 
     var body: some View {
         HStack {
-            if let leftButton = leftButton {
-                Button(leftButton.text, action: leftButton.action)
-                    .buttonStyle(
-                        DialogButtonStyle(
-                            variant: leftButton.variant,
-                            icon: leftButton.resolvedIcon,
-                            iconPosition: .trailing
-                        )
-                    )
-                    .tint(
-                        Color(.plainBackground).opacity(
-                            colorScheme == .light ? 0.8 : 0.4
-                        )
-                    )
-                    .controlSize(.extraLarge)
-                    .disabled(!leftButton.isEnabled)
-                    .modifier(
-                        OptionalKeyboardShortcut(
-                            shortcut: leftButton.keyboardShortcut
-                        )
-                    )
-            }
-
+            if let leftButton { control(leftButton) }
             Spacer()
-
-            HStack(spacing: 8) {
-                ForEach(Array(rightButtons.indices), id: \.self) { index in
-                    let button = rightButtons[index]
-
-                    Button(button.text, action: button.action)
-                        .buttonStyle(
-                            DialogButtonStyle(
-                                variant: button.variant,
-                                icon: button.resolvedIcon,
-                                iconPosition: .trailing
-                            )
-                        )
-                        .controlSize(.extraLarge)
-                        .disabled(!button.isEnabled)
-                        .modifier(
-                            OptionalKeyboardShortcut(
-                                shortcut: button.keyboardShortcut
-                            )
-                        )
+            HStack(spacing: NookDesign.Spacing.md) {
+                ForEach(rightButtons.indices, id: \.self) { index in
+                    control(rightButtons[index])
                 }
             }
         }
+    }
+
+    private func control(_ button: DialogButton) -> some View {
+        Button(action: button.action) {
+            HStack(spacing: NookDesign.Spacing.md) {
+                Text(button.text)
+                button.resolvedIcon?.accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(BrowserMessageActionStyle(variant: button.variant,
+            accent: owningAccent ?? gradientColorManager.accentColor, minimumHeight: NookDesign.Size.chromeControl))
+        .disabled(!button.isEnabled)
+        .modifier(OptionalKeyboardShortcut(shortcut: button.keyboardShortcut))
     }
 }
 
@@ -347,7 +313,7 @@ struct DialogButton {
     let text: String
     let iconName: String?
     let customIcon: AnyView?
-    let variant: DialogButtonStyleVariant
+    let variant: BrowserMessageActionStyle.Variant
     let action: () -> Void
     let keyboardShortcut: KeyEquivalent?
     let shadowStyle: NookButtonStyle.ShadowStyle
@@ -363,7 +329,7 @@ struct DialogButton {
         text: String,
         iconName: String? = nil,
         customIcon: AnyView? = nil,
-        variant: DialogButtonStyleVariant = .secondary,
+        variant: BrowserMessageActionStyle.Variant = .secondary,
         keyboardShortcut: KeyEquivalent? = nil,
         shadowStyle: NookButtonStyle.ShadowStyle = .subtle,
         isEnabled: Bool = true,
@@ -392,71 +358,6 @@ struct OptionalKeyboardShortcut: ViewModifier {
     }
 }
 
-enum DialogButtonStyleVariant {
-    case primary
-    case secondary
-    case danger
-}
-
-struct DialogButtonStyle: ButtonStyle {
-    @EnvironmentObject var gradientColorManager: GradientColorManager
-    var variant: DialogButtonStyleVariant = .primary
-    var icon: AnyView?
-    var iconPosition: IconPosition = .trailing
-
-    enum IconPosition {
-        case leading, trailing
-    }
-
-    private let padding = EdgeInsets(
-        top: 10,
-        leading: 16,
-        bottom: 10,
-        trailing: 16
-    )
-    private let cornerRadius: CGFloat = NookDesign.Radius.md
-
-    private var backgroundColor: Color {
-        switch variant {
-        // A fixed light fill with black text read as white on white in dark mode. The accent
-        // carries the primary action, and the secondary sits on the same fill rows use.
-        case .primary: return gradientColorManager.accentColor
-        case .secondary: return NookDesign.Surface.fill
-        case .danger: return NookDesign.Surface.danger
-        }
-    }
-
-    private var foregroundColor: Color {
-        switch variant {
-        case .primary: return Garnish.contrastingShade(of: gradientColorManager.accentColor, targetRatio: 4.5, blendStyle: .strong) ?? .white
-        case .secondary: return .primary
-        case .danger: return .white
-        }
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
-            if iconPosition == .leading, let icon = icon {
-                icon
-            }
-
-            configuration.label
-                .font(NookDesign.Font.body)
-
-            if iconPosition == .trailing, let icon = icon {
-                icon
-            }
-        }
-        .padding(padding)
-        .background(backgroundColor)
-        .foregroundColor(foregroundColor)
-        .clipShape(NookDesign.Radius.shape(cornerRadius))
-        .scaleEffect(configuration.isPressed ? 0.95 : 1.0)
-        .opacity(configuration.isPressed ? 0.8 : 1.0)
-        .animation(NookDesign.Motion.quick, value: configuration.isPressed)
-    }
-}
-
 /// A small rounded badge for displaying keyboard shortcut hints (e.g. "esc", "tab")
 struct KeycapLabel: View {
     let text: String
@@ -474,4 +375,8 @@ struct KeycapLabel: View {
             .background(NookDesign.Surface.fill)
             .clipShape(NookDesign.Radius.shape(NookDesign.Radius.xs))
     }
+}
+
+extension EnvironmentValues {
+    @Entry var chromiumDialogAccent: Color? = nil
 }

@@ -159,6 +159,7 @@ final class ChromiumWindowRoot: NSView {
     private var startupSplitFocus: (pane: Pane, ready: Bool, isCurrent: () -> Bool)?
     private var startupInputMonitor: Any?
     private(set) var pageFullscreen = false
+    let browserMessageLayout = ChromiumPageMessageLayout()
 
     var sidebar: Sidebar = .shown {
         didSet {
@@ -647,6 +648,7 @@ final class ChromiumWindowRoot: NSView {
             if zoomIndicator?.target.tab == tab { hideZoomPercent() }
             crashedTabs.remove(tab)
             pageRetired(view)
+            browserMessageLayout.update()
         case .fullscreen(let page, let selected):
             if selected > 0, selected != client {
                 hideZoomPercent()
@@ -656,15 +658,18 @@ final class ChromiumWindowRoot: NSView {
             pageFullscreen = page
             applyLayout()
             applyLights()
+            if let window { NotificationCenter.default.post(name: .chromiumPageFullscreenChanged, object: window) }
         case .pageCrashed(let tab, let view):
             crashedTabs.insert(tab)
             if zoomIndicator?.target.tab == tab { hideZoomPercent() }
             for slot in allSlots where slot.pane?.tab == tab && slot.holds(view) { slot.setCrashed(true) }
+            browserMessageLayout.update()
         case .extensionActionsChanged:
             extensionActionsChanged?()
         case .pageRestored(let tab):
             crashedTabs.remove(tab)
             for slot in allSlots where slot.pane?.tab == tab { slot.setCrashed(false) }
+            browserMessageLayout.update()
         }
     }
 
@@ -703,6 +708,12 @@ final class ChromiumWindowRoot: NSView {
         guard let target = page.subviews.first(where: \.acceptsFirstResponder) ?? (page.acceptsFirstResponder ? page : nil)
         else { return }
         window.makeFirstResponder(target)
+    }
+
+    func restoreBrowserMessageFocus() {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil,
+              window.firstResponder === window else { return }
+        focusPage()
     }
 
     /// Transfers focus only to the live renderer of the exact presented pane.
@@ -811,6 +822,7 @@ final class ChromiumWindowRoot: NSView {
         layoutDividers(panes.flatMap { pageFullscreen || split?.panes.contains(nil) == true ? nil : $0 } ?? [], in: area)
         layoutPeek(in: area, washFrame: washFrame)
         layoutZoomPercent()
+        browserMessageLayout.update()
     }
 
     var canResizeSplit: Bool {
@@ -954,8 +966,17 @@ final class ChromiumWindowRoot: NSView {
     }
 }
 
-extension ChromiumWindowRoot: ChromiumPanelHost {
+extension ChromiumWindowRoot: ChromiumPanelHost, ChromiumPageMessageHost {
     func panelContainer(for fill: ChromiumPanelFill) -> NSView { fill == .window ? self : pagePanels }
+
+    func browserMessageContainer(for pane: Pane?) -> NSView? {
+        guard let pane else { return pagePanels }
+        if let peekCard, peekCard.peek.source == pane { return nil }
+        guard let slot = allSlots.first(where: { $0.pane == pane }),
+              let page = slot.heldView, !page.isHiddenOrHasHiddenAncestor,
+              !slot.showsCrash else { return nil }
+        return slot.container
+    }
 
     // MARK: - Peek
 

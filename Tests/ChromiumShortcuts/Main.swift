@@ -273,8 +273,8 @@ private func zoomInKeyCases(defaults: [KeyboardShortcut]) {
     var profileID = UUID()
     var nativePresentationIsPreparing = false
     var nativeSpaceSwitchIsUnresolved = false
-    var copyToastText: String?
-    var isShowingCopyURLToast = false
+    var statusMessage: String?
+    func showBrowserStatus(_ title: String, icon: String) { statusMessage = title }
 }
 
 @MainActor final class ExtensionBrowserFixture {

@@ -867,6 +867,16 @@ final class ChromiumNativePageHost: NativeSpaceSwitchHost, NativePageRestoreHost
         return mount.presenter.root.pageFullscreen
     }
 
+    func showsBrowserMessagePage(_ page: ChromiumPageNavigation, in window: BrowserWindowState) -> Bool {
+        guard let (mount, _) = admission(page, in: window) else { return false }
+        return mount.presenter.root.browserMessageContainer(for: .init(client: page.nativeWindowID, tab: page.nativeTabID)) != nil
+    }
+
+    func restoreBrowserMessageFocus(in window: BrowserWindowState) {
+        guard let mount = mounts[window.id], mount.model === window else { return }
+        mount.presenter.root.restoreBrowserMessageFocus()
+    }
+
     /// Header view ownership only; the existing sidebar is the physical-group
     /// authority. Native attachment carries this exact pair through Peek/moves.
     func setPageHeader(_ header: NSView?, replacing expected: NSView?, height: Int32,

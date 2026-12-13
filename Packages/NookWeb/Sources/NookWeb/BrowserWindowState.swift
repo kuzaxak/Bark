@@ -129,13 +129,28 @@ public class BrowserWindowState {
     /// Frame of the URL bar within this window
     public var urlBarFrame: CGRect = .zero
 
-    /// Toast info for this window
-    var toastInfo: WindowToastInfo?
+    public struct BrowserStatus: Identifiable {
+        public let id = UUID()
+        public let title: String
+        public let icon: String
+        public let page: PageSession.BrowserMessageOrigin?
+    }
 
-    /// Presentation flag for the copy URL toast
-    public var isShowingCopyURLToast: Bool = false
-    /// Replaces the copy toast's text for one showing; nil is the URL wording.
-    public var copyToastText: String?
+    public private(set) var browserStatus: BrowserStatus?
+    public var defaultBrowserOfferID: UUID?
+    @ObservationIgnored private var browserStatusExpiry: Task<Void, Never>?
+
+    public func showBrowserStatus(_ title: String, icon: String = "checkmark.circle", page: PageSession? = nil,
+                                  lifetime: Duration = .seconds(2)) {
+        let status = BrowserStatus(title: title, icon: icon, page: page?.browserMessageOrigin)
+        browserStatusExpiry?.cancel()
+        browserStatus = status
+        browserStatusExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: lifetime) } catch { return }
+            guard self?.browserStatus?.id == status.id else { return }
+            self?.browserStatus = nil
+        }
+    }
 
     /// Compositor version counter for this window (incremented when tab ownership changes)
     public var compositorVersion: Int = 0
@@ -267,19 +282,6 @@ public enum SidebarMenuTab: Hashable, Sendable {
     case history
     case downloads
     case spaces
-}
-
-/// Toast information specific to a window
-struct WindowToastInfo: Equatable {
-    public let message: String
-    public let timestamp: Date
-    public let duration: TimeInterval
-
-    public init(message: String, duration: TimeInterval = 2.0) {
-        self.message = message
-        self.timestamp = Date()
-        self.duration = duration
-    }
 }
 
 /// `progress` of the way from space `from` to space `to`, while a swipe is under way.

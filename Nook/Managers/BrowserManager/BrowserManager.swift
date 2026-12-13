@@ -109,11 +109,7 @@ class BrowserManager: ObservableObject {
     /// into the new one.
     @Published var isSwitchingSpace: Bool = false
     private var transitionEndTask: Task<Void, Never>?
-    // Tab closure undo notification
-    @Published var showTabClosureToast: Bool = false
-    /// The card offering to make Nook the default browser, in the window in front.
-    @Published var showDefaultBrowserPrompt = false
-    @Published var tabClosureToastCount: Int = 0
+    private var defaultBrowserOfferIsDue = false
     @Published var isExtensionPopupActive: Bool = false
 
     /// Track tabs currently being synced to prevent recursive sync calls
@@ -265,7 +261,6 @@ class BrowserManager: ObservableObject {
 
     private var nativeWarmTrigger = NativeStartupWarmTrigger()
     private var startupWarmTask: Task<Void, Never>?
-    private var tabClosureToastTask: Task<Void, Never>?
     private var notificationObservers: [NSObjectProtocol] = []
 
     func cancelNativeStartupWarming() {
@@ -357,7 +352,8 @@ class BrowserManager: ObservableObject {
         }
         if windowRegistry?.activeWindow?.id == windowState.id {
             isSidebarVisible = windowState.isSidebarVisible
-            sidebarWidth = windowState.sidebarWidth
+            presentDefaultBrowserOfferIfDue(in: windowState)
+        sidebarWidth = windowState.sidebarWidth
             savedSidebarWidth = windowState.savedSidebarWidth
             sidebarContentWidth = windowState.sidebarContentWidth
         }
@@ -561,7 +557,6 @@ class BrowserManager: ObservableObject {
 
     deinit {
         startupWarmTask?.cancel()
-        tabClosureToastTask?.cancel()
         for observer in notificationObservers { NotificationCenter.default.removeObserver(observer) }
         NotificationCenter.default.removeObserver(self)
     }
@@ -602,8 +597,7 @@ class BrowserManager: ObservableObject {
                   !window.nativePresentationIsPreparing, !window.nativeSpaceSwitchIsUnresolved else { return }
             self.tabs.openExtensionControls(in: window) { [weak window] result in
                 if case .failure(let error) = result {
-                    window?.copyToastText = error.localizedDescription
-                    window?.isShowingCopyURLToast = true
+                    window?.showBrowserStatus(error.localizedDescription, icon: "exclamationmark.circle")
                 }
             }
         }
@@ -616,6 +610,7 @@ class BrowserManager: ObservableObject {
     func setActiveWindowState(_ windowState: BrowserWindowState) {
         // DO NOT call windowRegistry?.setActive(windowState) here - that would cause infinite recursion!
         // This method is called FROM the onActiveWindowChange callback
+        presentDefaultBrowserOfferIfDue(in: windowState)
         if sidebarWidth != windowState.sidebarWidth { sidebarWidth = windowState.sidebarWidth }
         if savedSidebarWidth != windowState.savedSidebarWidth { savedSidebarWidth = windowState.savedSidebarWidth }
         if sidebarContentWidth != windowState.sidebarContentWidth { sidebarContentWidth = windowState.sidebarContentWidth }
@@ -672,52 +667,33 @@ class BrowserManager: ObservableObject {
         }
     }
 
-    // MARK: - Tab Closure Undo Notification
-
-    func showTabClosureToast(tabCount: Int) {
-        tabClosureToastTask?.cancel()
-        tabClosureToastCount = tabCount
-        showTabClosureToast = true
-
-        // Auto-hide the toast after 3 seconds
-        tabClosureToastTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            self?.hideTabClosureToast()
-        }
-    }
-
-    func hideTabClosureToast() {
-        tabClosureToastTask?.cancel()
-        tabClosureToastTask = nil
-        showTabClosureToast = false
-        tabClosureToastCount = 0
-    }
-
-    func undoCloseTab() {
-        guard let window = windowRegistry?.activeWindow else { return }
-        tabs.reopenLastClosed(in: window)
-    }
 }
 
-// MARK: - Update Handling
+// MARK: - Default Browser
 
 extension BrowserManager {
-    // MARK: - Default Browser
-
-    func setAsDefaultBrowser() {
-        DefaultBrowser.makeNook { [weak self] _ in self?.showDefaultBrowserPrompt = false }
+    func offerDefaultBrowserIfNeeded() {
+        defaultBrowserOfferIsDue = true
+        if let window = windowRegistry?.activeWindow { presentDefaultBrowserOfferIfDue(in: window) }
     }
 
-    func offerDefaultBrowserIfNeeded() {
+    private func presentDefaultBrowserOfferIfDue(in window: BrowserWindowState) {
+        guard defaultBrowserOfferIsDue, windowRegistry?.windows[window.id] === window else { return }
+        defaultBrowserOfferIsDue = false
         guard let settings = nookSettings,
               DefaultBrowserPrompt.shouldAsk(isDefault: DefaultBrowser.isNook, dismissedAt: settings.defaultBrowserPromptDismissedAt)
         else { return }
-        showDefaultBrowserPrompt = true
+        window.defaultBrowserOfferID = UUID()
     }
 
-    func dismissDefaultBrowserPrompt() {
-        nookSettings?.defaultBrowserPromptDismissedAt = Date()
-        showDefaultBrowserPrompt = false
+    func answerDefaultBrowserOffer(_ id: UUID, makeDefault: Bool, in window: BrowserWindowState) {
+        guard window.defaultBrowserOfferID == id, windowRegistry?.windows[window.id] === window else { return }
+        window.defaultBrowserOfferID = nil
+        if makeDefault {
+            DefaultBrowser.makeNook { _ in }
+        } else {
+            nookSettings?.defaultBrowserPromptDismissedAt = Date()
+        }
     }
 }
 

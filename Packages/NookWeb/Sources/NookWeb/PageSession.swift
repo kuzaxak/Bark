@@ -143,11 +143,17 @@ public final class PageSession: NSObject, Identifiable {
     /// The page's text is shown translated, or a translation is under way.
     public internal(set) var isTranslated = false
     /// The detected language while the window offers to translate the page.
-    public internal(set) var translationOffer: Locale.Language?
+    public internal(set) var translationOffer: Locale.Language? {
+        didSet { translationOfferIdentity = translationOffer.map { _ in browserMessageIdentity() } }
+    }
+    public private(set) var translationOfferIdentity: BrowserMessageIdentity?
     /// Requests a view-hosted session for language downloads, or any translation on Sequoia.
     public internal(set) var translationRequest: TranslationSession.Configuration?
     /// Says why some of the text did not go through the AI engine, while the page is translated.
-    public internal(set) var translationNotice: PageTranslationNotice?
+    public internal(set) var translationNotice: PageTranslationNotice? {
+        didSet { translationNoticeIdentity = translationNotice.map { _ in browserMessageIdentity() } }
+    }
+    public private(set) var translationNoticeIdentity: BrowserMessageIdentity?
     @ObservationIgnored var translationSource: Locale.Language?
     @ObservationIgnored var translationGeneration = 0
     @ObservationIgnored var translationFeed: AsyncStream<[[String: Any]]>.Continuation?
@@ -230,7 +236,50 @@ public final class PageSession: NSObject, Identifiable {
     @ObservationIgnored var nativeIsEnding = false
     @ObservationIgnored var nativeUnloadPending = false
     /// Reading the bound engine page never creates or loads a resource.
-    public var nativeVaultNotice: String?
+    public var nativeVaultNotice: String? {
+        didSet { nativeVaultNoticeIdentity = nativeVaultNotice.map { _ in browserMessageIdentity() } }
+    }
+    public private(set) var nativeVaultNoticeIdentity: BrowserMessageIdentity?
+    private var browserDocumentGeneration: UInt64 = 0
+    private var browserDocumentIsProvisional = false
+
+    public struct BrowserMessageIdentity: Equatable {
+        public let id = UUID()
+        fileprivate let origin: BrowserMessageOrigin
+    }
+
+    public struct BrowserMessageOrigin: Equatable {
+        public let itemID: UUID
+        fileprivate let navigation: ObjectIdentifier?
+        fileprivate let owner: Int32?
+        fileprivate let document: UInt64
+    }
+
+    public var browserMessageOrigin: BrowserMessageOrigin {
+        BrowserMessageOrigin(itemID: itemID, navigation: navigation.map(ObjectIdentifier.init),
+                             owner: navigation?.browserMessageOwner, document: browserDocumentGeneration)
+    }
+
+    /// An existing document still owns its messages while another load is provisional.
+    /// Its actions become eligible again if that load is cancelled.
+    public var canAnswerBrowserDocumentMessage: Bool {
+        navigation != nil && !browserDocumentIsProvisional && !nativeNavigationPendingStart && !nativeIsEnding
+    }
+
+    private func browserMessageIdentity() -> BrowserMessageIdentity {
+        BrowserMessageIdentity(origin: browserMessageOrigin)
+    }
+
+    public func ownsBrowserMessage(_ message: BrowserMessageIdentity) -> Bool {
+        navigation != nil && message.origin == browserMessageOrigin
+    }
+
+    private func replaceBrowserDocument() {
+        browserDocumentGeneration &+= 1
+        nativeVaultNotice = nil
+        resetTranslation()
+    }
+
     @ObservationIgnored private var nativeVaultDetach: (@MainActor () -> Void)?
     #if os(macOS)
     @ObservationIgnored var nativeVaultChoice: NativeVaultChoice?
@@ -239,6 +288,8 @@ public final class PageSession: NSObject, Identifiable {
         didSet {
             guard oldValue !== navigation else { return }
             isHibernated = false
+            browserDocumentGeneration &+= 1
+            browserDocumentIsProvisional = false
             faviconImage = nil
             faviconURL = nil
             loadProgress = nil
@@ -528,7 +579,7 @@ public final class PageSession: NSObject, Identifiable {
         switch event {
         case .started(let newURL):
             isHibernated = false
-            nativeVaultNotice = nil
+            browserDocumentIsProvisional = true
             #if os(macOS)
             if usesNativePageHost { controller?.vault?.navigationStarted() }
             #endif
@@ -560,6 +611,7 @@ public final class PageSession: NSObject, Identifiable {
             if usesNativePageHost { controller?.blocker.refreshNetworkPolicy(for: self, navigationStarted: true) }
         case .committed(let newURL, let sameDocument):
             isHibernated = false
+            browserDocumentIsProvisional = false
             cancelNativePageTextCapture()
             if !sameDocument { navigationPeekIntent &+= 1 }
             if sameDocument, usesNativePageHost {
@@ -571,7 +623,11 @@ public final class PageSession: NSObject, Identifiable {
                 navigationFinishedReported = true
                 loadingState = .didFinish
             }
-            if !sameDocument { resetTranslation(); clearNativeMediaForDocumentEnd(); resetNativeBoostCSS() }
+            if !sameDocument {
+                replaceBrowserDocument()
+                clearNativeMediaForDocumentEnd()
+                resetNativeBoostCSS()
+            }
             #if os(macOS)
             if !sameDocument, nativeVaultChoice?.isSameOrigin(as: newURL) == false { nativeVaultChoice = nil }
             #endif
@@ -598,6 +654,7 @@ public final class PageSession: NSObject, Identifiable {
         case .finished(let newURL, let finalTitle, let isReload):
             isHibernated = false
             guard !navigationCancelled else { return }
+            browserDocumentIsProvisional = false
             let finishedNavigation = navigation
             let finishedSerial = nativeNavigationSerial
             if usesNativePageHost { nativeNavigationFinishedWasReload = isReload }
@@ -629,8 +686,13 @@ public final class PageSession: NSObject, Identifiable {
                     tabId: id, profileId: profileID, weight: weight)
             }
         case .failed(let error, let provisional, let committedURL):
+            browserDocumentIsProvisional = false
             cancelNativePageTextCapture()
-            if !provisional { clearNativeMediaForDocumentEnd() }
+            if !provisional {
+                // Chromium reports a committed error page as a failure instead of a commit.
+                replaceBrowserDocument()
+                clearNativeMediaForDocumentEnd()
+            }
             if let committedURL { navigationDocumentURL = committedURL }
             if let committedURL, committedURL != url {
                 url = committedURL
@@ -638,6 +700,7 @@ public final class PageSession: NSObject, Identifiable {
             }
             loadingState = provisional ? .didFailProvisionalNavigation(error) : .didFail(error)
         case .cancelled(let committedURL):
+            browserDocumentIsProvisional = false
             cancelNativePageTextCapture()
             if let committedURL { navigationDocumentURL = committedURL }
             refreshNativeBoostCSS()

@@ -73,6 +73,7 @@ final class ChromiumPageNavigation: PageNavigation {
     private(set) var isClosed = false
     private(set) var nativeCloseOutcome: PageCloseOutcome?
     var nativeWindowID: Int32 { window }
+    var browserMessageOwner: Int32? { window }
     var nativeTabID: Int32 { tab }
 
     /// Sample the existing page without selecting it, running script, or starting a renderer.

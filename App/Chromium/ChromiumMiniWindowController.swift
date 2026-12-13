@@ -44,6 +44,8 @@ final class ChromiumMiniWindowController: DetachedPageWindowController, NativePa
     var nativeWindowID: Int32? { window }
     var nativeTabID: Int32? { navigation.nativeTabID }
     private let api: ChromiumMiniWindowAPI
+    private weak var autofill: AutofillManager?
+    private let messageAccentHex: String?
     private var header: NSView?
     private var root: ChromiumCompactRoot?
     private var ended = false
@@ -62,7 +64,7 @@ final class ChromiumMiniWindowController: DetachedPageWindowController, NativePa
     private let onEnd: @MainActor (ChromiumMiniWindowController) -> Void
 
     init?(tabs: TabsController, profile: Profile, navigation: ChromiumPageNavigation,
-          origin: BrowserWindowState?, api: ChromiumMiniWindowAPI,
+          origin: BrowserWindowState?, api: ChromiumMiniWindowAPI, autofill: AutofillManager? = nil,
           promote: @escaping @MainActor (PageSession, UUID?) -> Bool,
           destinations: @escaping @MainActor (PageSession) -> [ChromiumMiniDestination] = { _ in [] },
           openCopy: @escaping @MainActor (PageSession, UUID) -> Bool = { _, _ in false },
@@ -70,6 +72,8 @@ final class ChromiumMiniWindowController: DetachedPageWindowController, NativePa
           onEnd: @escaping @MainActor (ChromiumMiniWindowController) -> Void) {
         self.navigation = navigation; self.window = navigation.nativeWindowID
         self.api = api; self.promote = promote; self.destinations = destinations; self.openCopy = openCopy
+        self.autofill = autofill
+        self.messageAccentHex = origin?.spaceID.flatMap { tabs.space($0)?.accentHex }
         self.canPromote = canPromote; self.onEnd = onEnd
         guard !navigation.isClosed, navigation.profileID == profile.id,
               navigation.isPrivateSession == profile.isEphemeral,
@@ -102,6 +106,14 @@ final class ChromiumMiniWindowController: DetachedPageWindowController, NativePa
         else {
             let hosting = NSHostingView(rootView: ChromiumMiniHeader(page: page,
                 leadingInset: ChromiumMiniHeader.besideLights,
+                autofill: autofill,
+                accentHex: messageAccentHex,
+                messageWindow: { [weak self] in self?.root?.window },
+                canAnswerMessage: { [weak self] in
+                    guard let self, self.ownsControls(), let root = self.root else { return false }
+                    return !root.showsCrashedPage && root.shownTab == self.navigation.nativeTabID &&
+                        chromiumWindowCanAnswerBrowserMessage(root.window)
+                },
                 promote: { [weak self] in self?.openInSpace() },
                 canPromote: { [weak self] in self.map { $0.canPromote($0.page) } == true },
                 destinations: { [weak self] in self.map { $0.page.isPrivate ? [] : $0.destinations($0.page) } ?? [] },
@@ -249,12 +261,28 @@ private struct ChromiumMiniHeader: View {
     static let besideLights: CGFloat = 78
     @Bindable var page: PageSession
     let leadingInset: CGFloat
+    let autofill: AutofillManager?
+    let accentHex: String?
+    let messageWindow: () -> NSWindow?
+    let canAnswerMessage: () -> Bool
     let promote: () -> Void
     let canPromote: () -> Bool
     let destinations: () -> [ChromiumMiniDestination]
     let chooseDestination: (ChromiumMiniDestination) -> Void
     let share: () -> Void
     let close: () -> Void
+    @State private var lastAnnouncedMessage: UUID?
+
+    private var message: ChromiumBrowserMessage? {
+        ChromiumBrowserMessage.forDocument(page, autofill: autofill, window: messageWindow(), canAnswer: canAnswerMessage)
+    }
+
+    private func announceMessage() {
+        guard let window = messageWindow(), window.isKeyWindow, let message, message.id != lastAnnouncedMessage else { return }
+        lastAnnouncedMessage = message.id
+        message.announce(in: window)
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
@@ -283,12 +311,16 @@ private struct ChromiumMiniHeader: View {
         .frame(height: 44)
         .background(.bar)
         .background { TranslationTaskHost(session: page) }
-        .overlay(alignment: .leading) {
-            if let language = page.translationOffer, !page.isTranslated {
-                TranslateOfferView(session: page, language: language).padding(.leading, leadingInset)
-            } else if let notice = page.translationNotice, page.isTranslated {
-                TranslationNoticeView(session: page, notice: notice).padding(.leading, leadingInset)
+        .background {
+            if let message, let navigation = page.navigation as? ChromiumPageNavigation {
+                ChromiumPageMessagePanel(id: message.id, pane: .init(client: navigation.nativeWindowID, tab: navigation.nativeTabID),
+                    content: message.card(accent: chromiumBrowserMessageAccent(hex: accentHex, isPrivate: page.isPrivate))
+                        .id(message.id))
             }
+        }
+        .onChange(of: message?.id, initial: true) { _, _ in announceMessage() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            if (notification.object as? NSWindow) === messageWindow() { announceMessage() }
         }
     }
 }

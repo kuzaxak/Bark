@@ -21,6 +21,10 @@ struct ChromiumSidebarShell: View {
     @State private var siteControlsAnchor = ChromiumSiteControlsAnchor()
     @State private var extensionActions = ChromiumExtensionActions()
     @State private var titleBand = SidebarTitleBand.design
+    @State private var topBarHeight = TopBarMetrics.height
+    @State private var pageFullscreen = false
+    @State private var lastAnnouncedMessage: UUID?
+    @State private var openedAddressMessageID: UUID?
     @Environment(\.colorScheme) private var baseColorScheme
 
     private func focusShownPage() {
@@ -72,16 +76,6 @@ struct ChromiumSidebarShell: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .modifier(ChromiumSidebarFade(outOfWindow: hostedSidebar == .hidden))
                 .environment(\.sidebarOutOfWindow, hostedSidebar == .hidden)
-            if let page = browserManager.tabs.selectedSession(in:window), let notice = page.nativeVaultNotice {
-                VStack {
-                    HStack(alignment:.top) {
-                        Text(notice).font(.caption).fixedSize(horizontal:false,vertical:true)
-                        Button("Dismiss") { page.nativeVaultNotice = nil }.font(.caption)
-                    }
-                    .padding(10).background(.regularMaterial).clipShape(RoundedRectangle(cornerRadius:8))
-                    Spacer()
-                }.padding(8)
-            }
             ChromiumLibraryColumn(theme: spaceChrome.theme)
             if window.isSidebarAIChatVisible {
                 SidebarAIChat()
@@ -92,42 +86,11 @@ struct ChromiumSidebarShell: View {
                     .padding(.top, storage.settings.sidebarPosition == .left ? NookDesign.Spacing.sidebarTop : 0)
                     .modifier(ChromiumSidebarFade(outOfWindow: hostedSidebar == .hidden))
             }
-            if let offer = browserManager.autofillManager.saveOffer,
-               let view = offer.view, let owner = offer.window, view.window === owner, !view.isHiddenOrHasHiddenAncestor,
-               let page = browserManager.frontPage(in:window), offer.itemID == page.itemID {
-                VStack {
-                    VaultSaveOfferView(offer:offer) { browserManager.autofillManager.answerSaveOffer($0,id:offer.id) }
-                        .padding(8)
-                    Spacer()
-                }
-            }
-            VStack(spacing: 8) {
-                Spacer(minLength: 0)
-                if browserManager.showTabClosureToast && browserManager.tabClosureToastCount > 0 && registry.activeWindowId == window.id {
-                    TabClosureToast()
-                }
-                if window.isShowingCopyURLToast {
-                    CopyURLToast(title: window.copyToastText)
-                }
-            }
-            .frame(width: window.sidebarContentWidth)
-            .padding(.vertical, 10)
-            .animation(.smooth(duration: 0.25), value: browserManager.showTabClosureToast)
-            .animation(.smooth(duration: 0.25), value: window.isShowingCopyURLToast)
             CommandPaletteView()
-            ForEach(translationPages, id: \.itemID) { page in
+            ForEach(displayedMessagePages, id: \.itemID) { page in
                 TranslationTaskHost(session: page)
             }
-            if let page = browserManager.frontPage(in: window) {
-                VStack {
-                    if let language = page.translationOffer, !page.isTranslated {
-                        TranslateOfferView(session: page, language: language)
-                    } else if let notice = page.translationNotice, page.isTranslated {
-                        TranslationNoticeView(session: page, notice: notice)
-                    }
-                    Spacer()
-                }
-            }
+
         }
     }
 
@@ -152,11 +115,12 @@ struct ChromiumSidebarShell: View {
             .environment(commandPalette)
             .environment(organizer)
             .environment(\.nookUsesDefaultSpaceTheme, spaceChrome.theme == nil)
+            .environment(\.chromiumAddressMessage, addressMessage)
             .environment(\.chromiumSiteControlsAnchor, siteControlsAnchor)
             .environment(\.chromiumExtensionActions, extensionActions)
             .defaultAppStorage(storage.defaults)
             .modifier(OrganizeTabsRequests(window: window, registry: registry, organizer: organizer, tabs: browserManager.tabs,
-                notify: { [browserManager, window] in browserManager.showWindowToast($0, in: window) }))
+                notify: { [browserManager, window] in browserManager.showWindowMessage($0, in: window) }))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onAppear { applyAccent() }
             .onChange(of: spaceChrome.accentHex) { _, _ in applyAccent() }
@@ -170,6 +134,7 @@ struct ChromiumSidebarShell: View {
 
     private var paneledLayers: some View {
         hostedLayers
+            .background { pageEdgeMessages }
             .background {
                 if window.isPortraitCaptureVisible, let page = browserManager.frontPage(in: window) {
                     ChromiumPagePanel(content: PortraitCaptureView(session: page)
@@ -177,12 +142,6 @@ struct ChromiumSidebarShell: View {
                 } else if window.isBoostPanelVisible {
                     ChromiumPagePanel(content: BoostOverlay(fillsWindow: false)
                         .environmentObject(browserManager).environment(window))
-                }
-            }
-            .background {
-                if browserManager.showDefaultBrowserPrompt, registry.activeWindowId == window.id {
-                    ChromiumPagePanel(content: DefaultBrowserToast(onMakeDefault: { browserManager.setAsDefaultBrowser() },
-                        onNotNow: { browserManager.dismissDefaultBrowserPrompt() }))
                 }
             }
             .background {
@@ -197,6 +156,8 @@ struct ChromiumSidebarShell: View {
             .background {
                 if browserManager.dialogManager.isVisible && registry.activeWindowId == window.id {
                     ChromiumPagePanel(content: DialogView()
+                        .environment(\.chromiumDialogAccent, messageAccent)
+                        .environment(\.colorScheme, messageColorScheme)
                         .environmentObject(browserManager)
                         .environmentObject(browserManager.gradientColorManager)
                         .environment(browserManager.tabs)
@@ -273,7 +234,14 @@ struct ChromiumSidebarShell: View {
                            height: min(650, max(1, window.window?.contentView?.bounds.height ?? 540)))
             }
         }
-        .onAppear { refreshExtensionActions() }
+        .onAppear { refreshExtensionActions(); refreshMessageArea() }
+        .onReceive(NotificationCenter.default.publisher(for: .chromiumPageFullscreenChanged)) { notification in
+            if (notification.object as? NSWindow) === window.window { refreshMessageArea() }
+        }
+        .onChange(of: announcement?.id, initial: true) { _, _ in announceBrowserMessage() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            if (notification.object as? NSWindow) === window.window { announceBrowserMessage() }
+        }
         .onDisappear {
             browserManager.downloadManager.dismissPreview(in: window)
             extensionActions.refresh(nil)
@@ -322,14 +290,19 @@ struct ChromiumSidebarShell: View {
     static let passwordSettingsHeight: CGFloat = 38
 
     private func headerHeight(hasPasswordSettings: Bool) -> Int32 {
-        let toolbarHeight = browserManager.showsTopBar(in: window) ? TopBarMetrics.height : 0
+        let toolbarHeight = browserManager.showsTopBar(in: window) ? topBarHeight : 0
         let developerHeight = browserManager.showsDeveloperBar(in: window) ? DeveloperBar.height : 0
         return Int32(toolbarHeight + developerHeight + (hasPasswordSettings ? Self.passwordSettingsHeight : 0))
     }
     private func headerContent(passwordSettings: (() -> Void)?) -> some View {
         let showsToolbar = browserManager.showsTopBar(in: window)
         return VStack(spacing: 0) {
-            if showsToolbar { TopBarView() }
+            if showsToolbar {
+                TopBarView()
+                    .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { height in
+                        if topBarHeight != height { topBarHeight = height }
+                    }
+            }
             if browserManager.showsDeveloperBar(in: window), let page = browserManager.frontPage(in: window) {
                 DeveloperBar(session: page, showsAddress: !showsToolbar).id(page.itemID)
             }
@@ -342,6 +315,8 @@ struct ChromiumSidebarShell: View {
                 .frame(height: Self.passwordSettingsHeight)
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .environment(\.chromiumAddressMessage, addressMessage)
         .environmentObject(browserManager)
         .environmentObject(browserManager.gradientColorManager)
         .environmentObject(hover)
@@ -360,10 +335,121 @@ struct ChromiumSidebarShell: View {
         window.isBoostPanelVisible = false
         window.isPortraitCaptureVisible = false
     }
+
+    private var messagePlacement: BrowserMessagePlacement {
+        let hasAddress = !pageFullscreen && (browserManager.showsTopBar(in: window) ||
+            (window.isSidebarVisible && !window.isSidebarAIChatVisible &&
+             window.spaceDraftTheme == nil && !window.isSidebarMenuVisible))
+        return hasAddress ? storage.settings.browserMessagePlacement : .pageEdge
+    }
+
+    private var messageAccent: Color {
+        chromiumBrowserMessageAccent(hex: spaceChrome.accentHex, isPrivate: window.isIncognito)
+    }
+
+    private var messageColorScheme: ColorScheme {
+        switch spaceChrome.theme?.mode {
+        case .light?: .light
+        case .dark?: .dark
+        default: baseColorScheme
+        }
+    }
+
+    private func refreshMessageArea() {
+        let fullscreen = (browserManager.tabs.nativePageHost as? ChromiumNativePageHost)?
+            .isPageFullscreen(in: window) == true
+        if fullscreen != pageFullscreen {
+            // Native layouts may run during an NSViewRepresentable update.
+            DispatchQueue.main.async {
+                pageFullscreen = (browserManager.tabs.nativePageHost as? ChromiumNativePageHost)?
+                    .isPageFullscreen(in: window) == true
+            }
+        }
+    }
+
+    private var addressMessage: ChromiumAddressMessage? {
+        guard messagePlacement != .pageEdge else { return nil }
+        let selection = browserMessageSelection(on: browserManager.frontPage(in: window), address: true)
+        guard let message = selection.message else { return nil }
+        return ChromiumAddressMessage(placement: messagePlacement, message: message, feedback: selection.feedback,
+                                      accent: messageAccent, colorScheme: messageColorScheme,
+                                      openedID: $openedAddressMessageID, window: { window.window }, restorePageFocus: {
+            DispatchQueue.main.async {
+                (browserManager.tabs.nativePageHost as? ChromiumNativePageHost)?.restoreBrowserMessageFocus(in: window)
+            }
+        })
+    }
+
+    private func browserMessageSelection(on page: PageSession?, address: Bool) -> ChromiumBrowserMessageSelection {
+        let isFront = browserManager.frontPage(in: window) === page
+        let status = window.browserStatus.flatMap { status -> ChromiumBrowserMessage? in
+            let applies = status.page.map { page?.browserMessageOrigin == $0 } ?? isFront
+            return applies ? ChromiumBrowserMessage(status: status) : nil
+        }
+        return ChromiumBrowserMessageSelection(offer: browserOffer(on: page, isFront: isFront, address: address),
+            status: status, openedID: address ? openedAddressMessageID : nil,
+            keepsOfferVisible: address && messagePlacement == .belowAddress && browserManager.showsTopBar(in: window))
+    }
+
+    private func browserOffer(on page: PageSession?, isFront: Bool, address: Bool) -> ChromiumBrowserMessage? {
+        if let page, let navigation = page.navigation as? ChromiumPageNavigation,
+           !browserManager.peekManager.coversNativeSource(page, in: window),
+           let message = ChromiumBrowserMessage.forDocument(page, autofill: browserManager.autofillManager,
+                window: window.window, canAnswer: { [weak page, weak navigation] in
+                    guard let page, let navigation, page.navigation === navigation,
+                          registry.windows[window.id] === window, chromiumWindowCanAnswerBrowserMessage(window.window),
+                          !window.nativePresentationIsPreparing,
+                          (browserManager.tabs.nativePageHost as? ChromiumNativePageHost)?
+                            .showsBrowserMessagePage(navigation, in: window) == true else { return false }
+                    return !address || browserManager.frontPage(in: window) === page
+                }) {
+            return message
+        }
+        guard isFront, let id = window.defaultBrowserOfferID else { return nil }
+        func answer(_ makeDefault: Bool) {
+            guard chromiumWindowCanAnswerBrowserMessage(window.window) else { return }
+            browserManager.answerDefaultBrowserOffer(id, makeDefault: makeDefault, in: window)
+        }
+        let name = ProductDisplayName.current
+        return ChromiumBrowserMessage(id: id, title: String(localized: "Make \(name) your default browser?"),
+            detail: String(localized: "Links you open in other apps will open in \(name)."), icon: "macwindow",
+            secondary: .init("Not Now") { answer(false) }, primary: .init("Make Default") { answer(true) })
+    }
+
+    @ViewBuilder private var pageEdgeMessages: some View {
+        if messagePlacement == .pageEdge {
+            ForEach(displayedMessagePages, id: \.itemID) { page in
+                if let navigation = page.navigation as? ChromiumPageNavigation,
+                   let message = browserMessageSelection(on: page, address: false).message {
+                    pageMessagePanel(message, pane: .init(client: navigation.nativeWindowID, tab: navigation.nativeTabID))
+                }
+            }
+            if browserManager.frontPage(in: window) == nil, let message = browserMessageSelection(on: nil, address: false).message {
+                pageMessagePanel(message, pane: nil)
+            }
+        }
+    }
+
+    private func pageMessagePanel(_ message: ChromiumBrowserMessage, pane: ChromiumWindowRoot.Pane?) -> some View {
+        ChromiumPageMessagePanel(id: message.id, pane: pane, content: message.card(accent: messageAccent)
+            .id(message.id).environment(\.colorScheme, messageColorScheme))
+    }
+
+    private var announcement: ChromiumBrowserMessage? {
+        browserMessageSelection(on: browserManager.frontPage(in: window), address: messagePlacement != .pageEdge).announcement
+    }
+
+    private func announceBrowserMessage() {
+        guard window.window?.isKeyWindow == true, let announcement,
+              announcement.id != lastAnnouncedMessage else { return }
+        lastAnnouncedMessage = announcement.id
+        announcement.announce(in: window.window)
+    }
+
     /// Existing displayed split slots plus a detached front page. Looking up a
     /// session never creates or loads a page; stable IDs keep both pane tasks
     /// mounted while the controllable pane changes.
-    private var translationPages: [PageSession] {
+    private var displayedMessagePages: [PageSession] {
         let ids = browserManager.splitManager.pageLayout(in: window)?.slots.compactMap { $0 }
             ?? window.selectedItemID.map { [$0] } ?? []
         var pages = ids.compactMap { browserManager.tabs.session(for: $0) }

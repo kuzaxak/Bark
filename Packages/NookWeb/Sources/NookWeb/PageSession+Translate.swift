@@ -27,9 +27,10 @@ extension PageSession {
     public func toggleTranslation() {
         if isTranslated { showOriginal() }
         else {
-            let generation = translationGeneration, page = navigation
+            let generation = translationGeneration, origin = browserMessageOrigin
             Task {
-                guard generation == translationGeneration, navigation === page else { return }
+                guard generation == translationGeneration, origin == browserMessageOrigin,
+                      canAnswerBrowserDocumentMessage else { return }
                 await translatePage()
             }
         }
@@ -80,16 +81,29 @@ extension PageSession {
         guard canTranslate, !isTranslated,
               let host = url.host?.lowercased(), !Self.declinedTranslationHosts.contains(host)
         else { return }
-        let generation = translationGeneration
+        let generation = translationGeneration, origin = browserMessageOrigin
         Task {
             guard let source = await detectSourceLanguage(minimumLength: Self.minimumTextForOffer),
                   generation == translationGeneration,
                   PageLanguage.needsTranslation(source, into: PageLanguage.reader)
             else { return }
             let status = await LanguageAvailability().status(from: source, to: PageLanguage.reader)
-            guard status != .unsupported, generation == translationGeneration, !isTranslated else { return }
+            guard status != .unsupported, generation == translationGeneration, origin == browserMessageOrigin,
+                  !isTranslated, canAnswerBrowserDocumentMessage else { return }
             translationSource = source
             translationOffer = source
+        }
+    }
+
+    /// Consume the exact presentation before scheduling the async translation work.
+    public func answerTranslationOffer(_ id: UUID, translate: Bool) {
+        guard canAnswerBrowserDocumentMessage, let message = translationOfferIdentity,
+              message.id == id, ownsBrowserMessage(message) else { return }
+        if translate {
+            translationOffer = nil
+            toggleTranslation()
+        } else {
+            declineTranslationOffer()
         }
     }
 
@@ -97,15 +111,16 @@ extension PageSession {
 
     private func translatePage() async {
         guard canTranslate, !isTranslated else { return }
-        let generation = translationGeneration
+        let generation = translationGeneration, origin = browserMessageOrigin
         let target = PageLanguage.reader
         var source = translationSource
         if source == nil { source = await detectSourceLanguage(minimumLength: 1) }
-        guard let source, generation == translationGeneration,
+        guard let source, generation == translationGeneration, origin == browserMessageOrigin,
               PageLanguage.needsTranslation(source, into: target)
         else { return }
         let status = await LanguageAvailability().status(from: source, to: target)
-        guard generation == translationGeneration, !isTranslated else { return }
+        guard generation == translationGeneration, origin == browserMessageOrigin,
+              !isTranslated, canAnswerBrowserDocumentMessage else { return }
         translationOffer = nil
         let onDeviceSupported = status == .installed || status == .supported
         let engine = TranslationEngineChoice.choose(controller?.pageTranslation?(), isPrivate: isPrivate)

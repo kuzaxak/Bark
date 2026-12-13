@@ -220,7 +220,7 @@ struct PortraitCaptureView: View {
             if PortraitComposition.copyImage(image, to: .general, expectedVersion: clipboardVersion) {
                 withAnimation(NookDesign.Motion.spring) { captured = image }
             } else {
-                browserManager.showWindowToast("Could not copy screenshot", in: windowState)
+                browserManager.showWindowMessage("Could not copy screenshot", in: windowState)
             }
         }
     }
@@ -236,7 +236,7 @@ struct PortraitCaptureView: View {
         let saved = browserManager.downloadManager.saveCompletedFile(
             png, suggestedFilename: name + ".png", originalURL: session.url, from: NSApp.keyWindow,
             origin: DownloadOrigin(session: session))
-        browserManager.showWindowToast(saved == nil ? "Couldn't save the capture" : "Saved to Downloads", in: windowState)
+        browserManager.showWindowMessage(saved == nil ? "Couldn't save the capture" : "Saved to Downloads", in: windowState)
         if saved != nil { close() }
     }
 

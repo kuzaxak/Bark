@@ -86,7 +86,7 @@ extension BrowserManager {
             return true
         }
         guard command.supportsNativePage else {
-            showWindowToast("This action is not available yet", in: window)
+            showWindowMessage("This action is not available yet", in: window)
             return false
         }
         // Back also owns the existing no-history return-to-opener behavior.
@@ -112,7 +112,7 @@ extension BrowserManager {
                   self.windowRegistry?.windows[window.id] === window,
                   self.windowRegistry?.activeWindow === window,
                   self.frontPage(in: window) === page, page.navigation === native else { return }
-            self.showWindowToast("Could not clear site data", in: window)
+            self.showWindowMessage("Could not clear site data", in: window)
         }
     }
 
@@ -143,7 +143,7 @@ extension BrowserManager {
             image = captured
         } catch {
             if current() {
-                showWindowToast("Screenshot unavailable", in: window)
+                window.showBrowserStatus(String(localized: "Screenshot unavailable"), icon: "exclamationmark.circle", page: page)
             }
             return nil
         }
@@ -158,7 +158,8 @@ extension BrowserManager {
               capture.isCurrent(), clipboard.changeCount == clipboardVersion else { return false }
         clipboard.clearContents()
         let copied = clipboard.writeObjects([capture.image])
-        showWindowToast(copied ? "Screenshot copied" : "Could not copy screenshot", in: window)
+        let title = copied ? String(localized: "Screenshot copied") : String(localized: "Could not copy screenshot")
+        window.showBrowserStatus(title, icon: copied ? "checkmark.circle" : "exclamationmark.circle", page: page)
         return copied
     }
 
@@ -166,11 +167,11 @@ extension BrowserManager {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(page.storableURL.absoluteString, forType: .string)
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .drawCompleted)
-        window.isShowingCopyURLToast = true
-        Task { [weak window] in
-            try? await Task.sleep(for: .seconds(2))
-            window?.isShowingCopyURLToast = false
-        }
+        window.showBrowserStatus(String(localized: "Link copied"), icon: "link", page: page)
+    }
+
+    func showWindowMessage(_ text: String, in window: BrowserWindowState) {
+        window.showBrowserStatus(text, icon: "info.circle")
     }
 
     /// A tooltip with the action's shortcut, as Arc's show it: "Copy URL (⇧⌘C)".

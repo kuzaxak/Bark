@@ -71,7 +71,7 @@ public protocol VaultPresenter: AnyObject {
     /// Closes a picker shown over `webView`, calling its completion with nil.
     func dismissPicker(in webView: NSView)
     /// Native consent belongs to the exact page that submitted the login.
-    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, itemID: UUID,
+    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, origin: PageSession.BrowserMessageOrigin,
                           in view: NSView, completion: @escaping (Bool) -> Void)
     func dismissSave(in view: NSView)
     /// Request-owned native creation consent; cancellation ends only this view's sheet/picker.
@@ -88,7 +88,7 @@ extension VaultPresenter {
                                              completion: @escaping (Bool) -> Void) { completion(false) }
     public func dismissNativePasskey(in view: NSView) { dismissPicker(in:view) }
     public func ownsNativePasskeyPresentation(in view: NSView, keyWindow: NSWindow) -> Bool { false }
-    public func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, itemID: UUID,
+    public func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, origin: PageSession.BrowserMessageOrigin,
                                  in view: NSView, completion: @escaping (Bool) -> Void) { completion(false) }
     public func dismissSave(in view: NSView) {}
     public func presentNativePicker(host: String, items: [VaultPickerItem], anchor: CGRect, in view: NSView,

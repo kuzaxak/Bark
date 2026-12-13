@@ -18,6 +18,7 @@ final class ChromiumCompactRoot: NSView {
     private var initialTab: Int32?
     private(set) var shownTab: Int32 = 0
     private(set) var pageFullscreen = false
+    let browserMessageLayout = ChromiumPageMessageLayout()
     private var crashedTabs: Set<Int32> = []
     private var grown = false
     private var fullscreenObservers: [NSObjectProtocol] = []
@@ -102,19 +103,21 @@ final class ChromiumCompactRoot: NSView {
             if slot.heldView != nil { slot.view?.removeFromSuperview() }
             slot.view = nil
             slot.setCrashed(false)
-            if let next = bridge.tab_native_view(pane.client, pane.tab), next != view { show(tab: pane.tab) } else { shownTab = 0 }
+            if let next = bridge.tab_native_view(pane.client, pane.tab), next != view { show(tab: pane.tab) }
+            else { shownTab = 0; browserMessageLayout.update() }
         case .fullscreen(let page, _):
             guard page != pageFullscreen else { return }
             pageFullscreen = page
             layoutContent()
             applyLights()
+            if let window { NotificationCenter.default.post(name: .chromiumPageFullscreenChanged, object: window) }
         case .pageCrashed(let tab, let view):
             crashedTabs.insert(tab)
-            if let slot, slot.pane?.tab == tab, slot.holds(view) { slot.setCrashed(true) }
+            if let slot, slot.pane?.tab == tab, slot.holds(view) { slot.setCrashed(true); browserMessageLayout.update() }
         case .extensionActionsChanged: break
         case .pageRestored(let tab):
             crashedTabs.remove(tab)
-            if let slot, slot.pane?.tab == tab { slot.setCrashed(false) }
+            if let slot, slot.pane?.tab == tab { slot.setCrashed(false); browserMessageLayout.update() }
         }
     }
 
@@ -124,6 +127,7 @@ final class ChromiumCompactRoot: NSView {
         let top = pageFullscreen ? 0 : min(Self.headerHeight, bounds.height)
         slot?.container.frame = CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
         slot?.fillContainer()
+        browserMessageLayout.update()
     }
 
     private func focusPage() {
@@ -191,6 +195,11 @@ final class ChromiumCompactRoot: NSView {
     }
 }
 
-extension ChromiumCompactRoot: ChromiumPanelHost {
+extension ChromiumCompactRoot: ChromiumPanelHost, ChromiumPageMessageHost {
     func panelContainer(for fill: ChromiumPanelFill) -> NSView { fill == .window ? self : (slot?.container ?? self) }
+
+    func browserMessageContainer(for pane: ChromiumWindowRoot.Pane?) -> NSView? {
+        guard let slot, pane == nil || slot.pane == pane, slot.heldView != nil, !slot.showsCrash else { return nil }
+        return slot.container
+    }
 }

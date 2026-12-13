@@ -230,7 +230,7 @@ struct ExtensionLibraryView: View {
                   page.nativeNavigationSerial == document, page.url == url,
                   navigation.nativeWindowID == client, navigation.nativeTabID == tab else { return }
             guard navigation.showCertificate() else {
-                self.browserManager.showWindowToast("No certificate is available for this page.", in: self.windowState)
+                self.browserManager.showWindowMessage("No certificate is available for this page.", in: self.windowState)
                 return
             }
             self.onDismiss()

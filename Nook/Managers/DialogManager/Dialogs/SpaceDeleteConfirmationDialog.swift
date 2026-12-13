@@ -58,12 +58,13 @@ struct SpaceDeleteConfirmationDialog: DialogPresentable {
                 DialogButton(
                     text: "Cancel",
                     variant: .secondary,
+                    keyboardShortcut: .return,
                     action: onCancel
                 ),
                 DialogButton(
                     text: "Delete Space",
                     iconName: "trash",
-                    variant: isLastSpace ? .secondary : .primary,
+                    variant: .danger,
                     isEnabled: !isLastSpace,
                     action: onDelete
                 )

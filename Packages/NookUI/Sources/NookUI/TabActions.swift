@@ -4,7 +4,7 @@
 //  NookUI
 //
 //  The app-side work the shared rows, menus and settings tabs trigger that is not a
-//  TabsController intent: split view, the floating dialogs, the tab-closure toast, the
+//  TabsController intent: split view, the floating dialogs, the
 //  window's accent, space files, and the two AppKit services (pasteboard, share sheet).
 //  BrowserManager conforms on macOS.
 //
@@ -35,8 +35,6 @@ import NookWeb
     /// Asks for a `.nookspace` file and adds its space as a new one.
     func importSpace()
     func showInactiveUnloadResult(_ result: InactiveUnloadResult, in window: BrowserWindowState?)
-    func hideTabClosureToast()
-    var tabClosureToastCount: Int { get }
     /// The active space's accent, already published for the window.
     var accentColor: Color { get }
     func copyToPasteboard(_ string: String)

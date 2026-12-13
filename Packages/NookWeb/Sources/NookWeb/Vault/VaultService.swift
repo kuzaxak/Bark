@@ -681,7 +681,7 @@ private final class NativeVaultAttachment {
         let generation = saveGeneration
         guard saveCurrent(offer,generation) else { cancelSave(); return }
         let profile = page?.vaultProfileID?.uuidString
-        let itemID = session.itemID
+        let document = session.browserMessageOrigin
         saveTask = Task { [weak self] in
             do {
                 let action: VaultLoginOffer
@@ -707,7 +707,7 @@ private final class NativeVaultAttachment {
                 self.saveView = view
                 var answered = false
                 presenter.offerNativeLogin(action, host: url.host ?? "", username: VaultPrompt.displayText(offer.username),
-                                           itemID: itemID, in: view) { [weak self] accepted in
+                                           origin: document, in: view) { [weak self] accepted in
                     guard !answered else { return }
                     answered = true
                     guard let self, self.requireCurrentSave(offer, generation) else { return }

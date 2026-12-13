@@ -57,28 +57,16 @@ extension BrowserManager {
         guard current() else { return nil }
         let pick = DevPick(markdown: DevHandoff.markdown(element: element, errors: [], failed: [], imagePath: nil))
         navigation.lastDeveloperPick = (window.id, owner, profile, serial, pick)
-        handOff(pick)
-        showDevToast("Element copied")
+        handOff(pick, in: window)
+        window.showBrowserStatus(String(localized: "Element copied"), page: page)
         return pick
     }
 
     /// Clipboard, DevMCP `selection`, and the Agent tab's compose box.
-    private func handOff(_ pick: DevPick) {
+    private func handOff(_ pick: DevPick, in windowState: BrowserWindowState) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(pick.markdown, forType: .string)
-        guard let windowState = windowRegistry?.activeWindow else { return }
         windowState.agentDraft = pick.markdown
         if windowState.isSidebarAIChatVisible { windowState.devPanelTab = .agent }
-    }
-
-    private func showDevToast(_ text: String) {
-        guard let windowState = windowRegistry?.activeWindow else { return }
-        windowState.copyToastText = text
-        windowState.isShowingCopyURLToast = true
-        Task { [weak windowState] in
-            try? await Task.sleep(for: .seconds(2))
-            windowState?.isShowingCopyURLToast = false
-            windowState?.copyToastText = nil
-        }
     }
 }

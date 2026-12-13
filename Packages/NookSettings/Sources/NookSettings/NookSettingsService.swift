@@ -31,6 +31,7 @@ public final class NookSettingsService {
     private let sidebarPositionKey = "settings.sidebarPosition"
     private let externalLinkDestinationKey = "settings.externalLinkDestination"
     private let topBarAddressViewKey = "settings.topBarAddressView"
+    private let browserMessagePlacementKey = "settings.browserMessagePlacement"
 
     private let geminiModelKey = "settings.geminiModel"
     private let showAIAssistantKey = "settings.showAIAssistant"
@@ -297,6 +298,12 @@ public final class NookSettingsService {
     public var topBarAddressView: Bool {
         didSet {
             userDefaults.set(topBarAddressView, forKey: topBarAddressViewKey)
+        }
+    }
+
+    public var browserMessagePlacement: BrowserMessagePlacement {
+        didSet {
+            userDefaults.set(browserMessagePlacement.rawValue, forKey: browserMessagePlacementKey)
         }
     }
 
@@ -714,6 +721,7 @@ public final class NookSettingsService {
             sidebarPositionKey: SidebarPosition.left.rawValue,
             externalLinkDestinationKey: ExternalLinkDestination.miniWindow.rawValue,
             topBarAddressViewKey: false,
+            browserMessagePlacementKey: BrowserMessagePlacement.belowAddress.rawValue,
 
             geminiModelKey: GeminiModel.flash.rawValue,
             showAIAssistantKey: true,
@@ -838,6 +846,8 @@ public final class NookSettingsService {
         self.storedSidebarPosition = SidebarPosition(rawValue: userDefaults.string(forKey: sidebarPositionKey) ?? "left") ?? SidebarPosition.left
         self.externalLinkDestination = ExternalLinkDestination(stored: userDefaults.string(forKey: externalLinkDestinationKey))
         self.topBarAddressView = userDefaults.bool(forKey: topBarAddressViewKey)
+        self.browserMessagePlacement = userDefaults.string(forKey: browserMessagePlacementKey)
+            .flatMap(BrowserMessagePlacement.init(rawValue:)) ?? .belowAddress
         self.geminiModel = GeminiModel(rawValue: userDefaults.string(forKey: geminiModelKey) ?? GeminiModel.flash.rawValue) ?? .flash
         self.showAIAssistant = userDefaults.bool(forKey: showAIAssistantKey)
         let browserControlOn = userDefaults.bool(forKey: browserControlServerKey)

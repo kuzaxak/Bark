@@ -205,7 +205,7 @@ final class ChromiumApplication: ChromiumStartupBridge {
             [weak self, weak manager, weak admission] profile, navigation, origin in
             guard let self, let manager, let admission else { return nil }
             return ChromiumMiniWindowController(tabs: manager.tabs, profile: profile,
-                navigation: navigation, origin: origin, api: self.miniAPI,
+                navigation: navigation, origin: origin, api: self.miniAPI, autofill: manager.autofillManager,
                 promote: { [weak self, weak admission] page, space in
                     guard let self, let admission, self.acceptsWindows else { return false }
                     return admission.promoteDetached(page, spaceID: space, peerInGroup: self.bridge.window_new_peer_in_native_window,

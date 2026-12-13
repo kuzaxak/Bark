@@ -37,10 +37,10 @@ extension BrowserManager {
         guard let settings = nookSettings, let host = page.url.host else { return }
         let on = !settings.isDeveloperSite(host)
         guard setDeveloperSite(host, on: on, in: window) else {
-            showWindowToast("Developer Mode isn’t available in private windows", in: window)
+            showWindowMessage("Developer Mode isn’t available in private windows", in: window)
             return
         }
-        showWindowToast("Developer Mode \(on ? "on" : "off") for \(host)", in: window)
+        showWindowMessage("Developer Mode \(on ? "on" : "off") for \(host)", in: window)
     }
 
     /// Developer Mode going off beside these windows' pages: a right column that shows a developer
@@ -70,16 +70,7 @@ extension BrowserManager {
         withAnimation(NookDesign.Motion.spring) { windowState.isPortraitCaptureVisible.toggle() }
     }
 
-    /// The copy toast with any message, for the developer tools.
-    func showWindowToast(_ text: String, in windowState: BrowserWindowState) {
-        windowState.copyToastText = text
-        windowState.isShowingCopyURLToast = true
-        Task { [weak windowState] in
-            try? await Task.sleep(for: .seconds(2))
-            windowState?.isShowingCopyURLToast = false
-            windowState?.copyToastText = nil
-        }
-    }
+
 }
 
 struct DeveloperBar: View {

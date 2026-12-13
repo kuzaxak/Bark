@@ -23,68 +23,73 @@ struct TopBarView: View {
     @Environment(BrowserWindowState.self) private var windowState
     @Environment(\.nookSettings) var nookSettings
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.chromiumAddressMessage) private var browserMessage
     @State private var previousTabId: UUID? = nil
 
     var body: some View {
         let cornerRadius: CGFloat = nookSettings.hideWebContentBorder ? 0 : NookDesign.Radius.page
 
-        ZStack {
-            // Main content
-            ZStack {
-                HStack(spacing: 8) {
-                    if !windowState.isSidebarVisible {
-                        Button("Toggle Sidebar", systemImage: "sidebar.left") {
-                            browserManager.toggleSidebar(for: windowState)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(NookIconButtonStyle())
+        HStack(alignment: .top, spacing: NookDesign.Spacing.md) {
+            HStack(spacing: NookDesign.Spacing.md) {
+                if !windowState.isSidebarVisible {
+                    Button("Toggle Sidebar", systemImage: "sidebar.left") {
+                        browserManager.toggleSidebar(for: windowState)
                     }
-                    SidebarHistoryButtons(atTop: true)
-
-                    URLBarView(isSidebarHovered: false, nativeTopBar: true)
-
-                    Spacer()
-
-                    if browserManager.nookSettings?.showAIAssistant ?? false
-                        && !windowState.isSidebarAIChatVisible
-                    {
-                        ChatButton()
-                    }
-
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(NookIconButtonStyle())
                 }
-
+                SidebarHistoryButtons(atTop: true)
             }
-            // Text and symbols follow the page colour behind them, not the app's appearance.
-            .environment(\.colorScheme, pageColor.map { $0.isPerceivedDark ? .dark : .light } ?? colorScheme)
-            .padding(.horizontal, TopBarMetrics.horizontalPadding)
-            .padding(.vertical, TopBarMetrics.verticalPadding)
-            .frame(maxWidth: .infinity)
             .frame(height: TopBarMetrics.height)
-            .background(topBarBackgroundColor)
-            .animation(
-                shouldAnimateColorChange ? NookDesign.Motion.standard : nil,
-                value: topBarBackgroundColor
-            )
-            .clipShape(
-                UnevenRoundedRectangle(
-                    topLeadingRadius: cornerRadius,
-                    bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0,
-                    topTrailingRadius: cornerRadius,
-                    style: .continuous
-                )
-            )
-            .overlay(alignment: .bottom) {
-                // 1px bottom border - lighter when dark, darker when light
-                Rectangle()
-                    .fill(bottomBorderColor)
-                    .frame(height: 1)
-                    .animation(
-                        shouldAnimateColorChange
-                            ? NookDesign.Motion.standard : nil,
-                        value: bottomBorderColor
-                    )
+
+            VStack(alignment: .leading, spacing: 0) {
+                URLBarView(isSidebarHovered: false, nativeTopBar: true)
+                    .frame(height: TopBarMetrics.height)
+                if let browserMessage, browserMessage.placement == .belowAddress, browserMessage.message.isActionable {
+                    browserMessage.row(fillsWidth: false)
+                        .padding(.bottom, NookDesign.Spacing.sm)
+                }
             }
+            .background {
+                if let browserMessage, browserMessage.placement == .belowAddress,
+                   let status = browserMessage.passiveMessage {
+                    // Copy feedback and other brief statuses do not resize the renderer.
+                    AddressAnchoredPanel(width: NookDesign.Size.browserMessageMaxWidth, passiveBelowAddress: true,
+                                         canPresent: { $0 === windowState.window && !browserManager.dialogManager.isVisible }) {
+                        status.card(accent: browserMessage.accent)
+                            .frame(maxWidth: NookDesign.Size.browserMessageMaxWidth)
+                            .environment(\.colorScheme, browserMessage.colorScheme)
+                    }
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if browserManager.nookSettings?.showAIAssistant ?? false, !windowState.isSidebarAIChatVisible {
+                ChatButton()
+                    .frame(height: TopBarMetrics.height)
+            }
+        }
+        // Toolbar commands follow the page color; browser messages use their window's appearance.
+        .environment(\.colorScheme, pageColor.map { $0.isPerceivedDark ? .dark : .light } ?? colorScheme)
+        .padding(.horizontal, TopBarMetrics.horizontalPadding)
+        .frame(maxWidth: .infinity)
+        .background(topBarBackgroundColor)
+        .animation(shouldAnimateColorChange ? NookDesign.Motion.standard : nil, value: topBarBackgroundColor)
+        .clipShape(
+            UnevenRoundedRectangle(
+                topLeadingRadius: cornerRadius,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: cornerRadius,
+                style: .continuous
+            )
+        )
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(bottomBorderColor)
+                .frame(height: NookDesign.Size.hairlineWidth)
+                .animation(shouldAnimateColorChange ? NookDesign.Motion.standard : nil, value: bottomBorderColor)
         }
         .background(
             GeometryReader { geometry in

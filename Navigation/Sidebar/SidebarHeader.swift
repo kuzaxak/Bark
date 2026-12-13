@@ -16,12 +16,16 @@ import NookUI
 struct SidebarHeader: View {
     @EnvironmentObject var browserManager: BrowserManager
     @Environment(BrowserWindowState.self) private var windowState
+    @Environment(\.chromiumAddressMessage) private var browserMessage
     let isSidebarHovered: Bool
 
     var body: some View {
         if !browserManager.showsTopBar(in: windowState) {
-            URLBarView(isSidebarHovered: isSidebarHovered)
-                .padding(.horizontal, NookDesign.Spacing.sidebarInset)
+            VStack(alignment: .leading, spacing: NookDesign.Spacing.xs) {
+                URLBarView(isSidebarHovered: isSidebarHovered)
+                browserMessage?.row()
+            }
+            .padding(.horizontal, NookDesign.Spacing.sidebarInset)
         }
     }
 }

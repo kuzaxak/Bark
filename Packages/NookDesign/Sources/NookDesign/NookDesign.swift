@@ -91,6 +91,7 @@ public enum NookDesign {
         public static let waveLength: CGFloat = 56     // one full cycle of that wave
         public static let dropTail: CGFloat = 100      // empty drop target height below the last row
         public static let dialogMaxWidth: CGFloat = 500
+        public static let browserMessageMaxWidth: CGFloat = 384
         public static let chromeControl: CGFloat = 36  // title row, URL bar and search field height
         public static let pipSkip: CGFloat = 48        // PiP skip buttons, as in the system PiP window
         public static let pipPlay: CGFloat = 64        // PiP play/pause, as in the system PiP window

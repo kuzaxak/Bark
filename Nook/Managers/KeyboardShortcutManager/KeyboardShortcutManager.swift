@@ -391,7 +391,7 @@ class KeyboardShortcutManager {
         }
         if !action.runsInChromium {
             if let window = windowRegistry?.activeWindow, let keyWindow = CommandWindow.key, window.window === keyWindow {
-                browserManager.showWindowToast("This action is not available yet", in: window)
+                browserManager.showWindowMessage("This action is not available yet", in: window)
             }
             return
         }

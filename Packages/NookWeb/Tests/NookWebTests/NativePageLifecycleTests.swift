@@ -1380,6 +1380,46 @@ struct NativePageLifecycleTests {
         #expect(page.translations.isEmpty && !session.isTranslated)
     }
 
+    @Test func browserMessagesFollowTheCommittedDocumentAcrossSameDocumentAndCancelledLoads() throws {
+        let f = try NativeModelFixture(); defer { f.cleanup() }
+        let page = f.host.finishCreate(0)
+        let session = try #require(f.tabs.selectedSession(in: f.window))
+        let original = try #require(URL(string: "https://fixture.invalid/original"))
+        let fragment = try #require(URL(string: original.absoluteString + "#section"))
+        let next = try #require(URL(string: "https://fixture.invalid/next"))
+        page.onEvent?(.committed(original, sameDocument: false))
+        session.translationOffer = Locale.Language(identifier: "fr")
+        session.nativeVaultNotice = "Vault notice"
+        let offer = try #require(session.translationOfferIdentity)
+        let notice = try #require(session.nativeVaultNoticeIdentity)
+        let origin = session.browserMessageOrigin
+
+        page.onEvent?(.committed(fragment, sameDocument: true))
+        #expect(session.browserMessageOrigin == origin)
+        #expect(session.ownsBrowserMessage(offer) && session.ownsBrowserMessage(notice))
+        #expect(session.canAnswerBrowserDocumentMessage)
+
+        page.onEvent?(.started(next))
+        #expect(session.browserMessageOrigin == origin)
+        #expect(!session.canAnswerBrowserDocumentMessage)
+        session.answerTranslationOffer(offer.id, translate: false)
+        #expect(session.translationOfferIdentity == offer)
+
+        page.onEvent?(.cancelled(committedURL: fragment))
+        #expect(session.canAnswerBrowserDocumentMessage)
+        #expect(session.translationOfferIdentity == offer && session.nativeVaultNoticeIdentity == notice)
+
+        page.onEvent?(.started(next))
+        page.onEvent?(.committed(next, sameDocument: false))
+        #expect(!session.ownsBrowserMessage(offer) && !session.ownsBrowserMessage(notice))
+        session.translationOffer = Locale.Language(identifier: "fr")
+        session.answerTranslationOffer(offer.id, translate: false)
+        let newOffer = try #require(session.translationOfferIdentity)
+        page.onEvent?(.started(original))
+        page.onEvent?(.failed(NSError(domain: "Fixture", code: 1), provisional: false, committedURL: original))
+        #expect(!session.ownsBrowserMessage(newOffer) && session.translationOfferIdentity == nil)
+    }
+
     @Test func nativeTranslationBackpressureRestoresWithoutUnboundedBacklog() async throws {
         let f = try NativeModelFixture(); defer { f.cleanup() }
         let page = f.host.finishCreate(0)
@@ -5535,7 +5575,7 @@ private final class SyntheticVaultPresenter: VaultPresenter {
     var onSaveOffered: (() -> Void)?
     var loginAction: VaultLoginOffer?
     weak var saveView: NSView?
-    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, itemID: UUID,
+    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, origin: PageSession.BrowserMessageOrigin,
                           in view: NSView, completion: @escaping (Bool) -> Void) {
         let old = saveCompletion; saveCompletion = nil; old?(false)
         loginAction = action

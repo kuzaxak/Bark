@@ -213,7 +213,7 @@ struct ChromiumSiteControls: View {
         guard let profile = browserManager.frontPage(in: window)?.profile?.id else { return }
         browserManager.tabs.openProfilePage(profileID: profile, destination: .siteSettings) { [browserManager, window] result in
             if case .failure(let error) = result {
-                browserManager.showWindowToast(error.localizedDescription, in: window)
+                browserManager.showWindowMessage(error.localizedDescription, in: window)
             }
         }
     }

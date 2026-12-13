@@ -17,7 +17,7 @@ import NookWeb
 final class AutofillManager: NSObject, VaultPresenter, NSPopoverDelegate {
     struct SaveOffer: Identifiable {
         let id = UUID()
-        let itemID: UUID
+        let origin: PageSession.BrowserMessageOrigin
         weak var view: NSView?
         weak var window: NSWindow?
         let host: String
@@ -26,8 +26,19 @@ final class AutofillManager: NSObject, VaultPresenter, NSPopoverDelegate {
         fileprivate let respond: (Bool) -> Void
     }
 
-    /// The pending save offer and the page it belongs to.
-    private(set) var saveOffer: SaveOffer?
+    private struct PendingSave {
+        let offer: SaveOffer
+        let expiry: Task<Void, Never>
+        let closeObserver: NSObjectProtocol
+
+        func stop() {
+            expiry.cancel()
+            NotificationCenter.default.removeObserver(closeObserver)
+        }
+    }
+
+    private var saveOffers: [ObjectIdentifier: PendingSave] = [:]
+    @ObservationIgnored private var saveAttempts: [ObjectIdentifier: UUID] = [:]
 
     @ObservationIgnored private var nativeCreation: (id: UUID, alert: NSAlert, view: NSView, owner: NSWindow, reply: (Bool) -> Void)?
     @ObservationIgnored private var popover: NSPopover?
@@ -39,7 +50,6 @@ final class AutofillManager: NSObject, VaultPresenter, NSPopoverDelegate {
     @ObservationIgnored private var pickerShownAt = Date.distantPast
     @ObservationIgnored private var nativeSelectionCheck: (@MainActor () -> Bool)?
     @ObservationIgnored private var pickerGeneration = 0
-    @ObservationIgnored private var saveGeneration = 0
     @ObservationIgnored private static let saveOfferLifetime: Duration = .seconds(120)
 
     // MARK: - Picker
@@ -150,32 +160,55 @@ final class AutofillManager: NSObject, VaultPresenter, NSPopoverDelegate {
 
     // MARK: - Save offer
 
-    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, itemID: UUID,
+    func saveOffer(in window: NSWindow) -> SaveOffer? {
+        guard let offer = saveOffers[ObjectIdentifier(window)]?.offer, offer.window === window else { return nil }
+        return offer
+    }
+
+    func offerNativeLogin(_ action: VaultLoginOffer, host: String, username: String, origin: PageSession.BrowserMessageOrigin,
                           in view: NSView, completion: @escaping (Bool) -> Void) {
-        // Remove old identity before its cancellation callback can reenter.
-        saveGeneration &+= 1
-        let generation = saveGeneration
-        answerSaveOffer(false)
-        guard saveGeneration == generation else { completion(false); return }
-        let offer = SaveOffer(itemID: itemID, view: view, window: view.window, host: host,
+        guard let window = view.window else { completion(false); return }
+        let owner = ObjectIdentifier(window), attempt = UUID()
+        saveAttempts[owner] = attempt
+        // A cancellation callback can synchronously ask for another offer in this window.
+        if let old = saveOffers[owner]?.offer { finishSaveOffer(false, owner: owner, id: old.id) }
+        guard saveAttempts[owner] == attempt else { completion(false); return }
+        saveAttempts[owner] = nil
+        guard view.window === window else { completion(false); return }
+
+        let offer = SaveOffer(origin: origin, view: view, window: window, host: host,
                               username: username, action: action, respond: completion)
-        saveOffer = offer
         let offerID = offer.id
-        Task { [weak self] in
-            try? await Task.sleep(for: Self.saveOfferLifetime)
-            self?.answerSaveOffer(false,id:offerID)
+        let expiry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.saveOfferLifetime) } catch { return }
+            self?.finishSaveOffer(false, owner: owner, id: offerID)
         }
+        let closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
+            object: window, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.finishSaveOffer(false, owner: owner, id: offerID) }
+            }
+        saveOffers[owner] = PendingSave(offer: offer, expiry: expiry, closeObserver: closeObserver)
     }
 
     func dismissSave(in view: NSView) {
-        if saveOffer?.view === view { answerSaveOffer(false) }
+        // The native page can detach its view before it notifies the presenter.
+        for (owner, pending) in saveOffers where pending.offer.view === view {
+            finishSaveOffer(false, owner: owner, id: pending.offer.id)
+        }
     }
-    func answerSaveOffer(_ save: Bool, id: UUID? = nil) {
-        if let id, saveOffer?.id != id { return }
-        let offer = saveOffer
-        saveOffer = nil
-        offer?.respond(save)
+
+    func answerSaveOffer(_ save: Bool, id: UUID, in window: NSWindow) {
+        finishSaveOffer(save, owner: ObjectIdentifier(window), id: id)
     }
+
+    private func finishSaveOffer(_ save: Bool, owner: ObjectIdentifier, id: UUID) {
+        guard let pending = saveOffers[owner], pending.offer.id == id else { return }
+        saveOffers[owner] = nil
+        pending.stop()
+        pending.offer.respond(save)
+    }
+
+    isolated deinit { saveOffers.values.forEach { $0.stop() } }
 
     // MARK: - Passkey creation
 

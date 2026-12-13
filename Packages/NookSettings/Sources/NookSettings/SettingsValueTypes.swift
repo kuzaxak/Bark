@@ -9,6 +9,14 @@
 
 import Foundation
 
+public enum BrowserMessagePlacement: String, CaseIterable, Identifiable, Codable, Sendable {
+    case belowAddress
+    case pageEdge
+    case addressChip
+
+    public var id: String { rawValue }
+}
+
 // MARK: - Search Provider
 
 public enum SearchProvider: String, CaseIterable, Identifiable, Codable, Sendable {
