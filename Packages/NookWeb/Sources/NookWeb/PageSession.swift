@@ -306,6 +306,8 @@ public final class PageSession: NSObject, Identifiable {
             performNativeSearch(intent, through: page)
             return
         }
+        // A newly bound native page can still report about:blank before navigation starts.
+        if url != target { url = target }
         nativeNavigationPendingStart = true
         navigationFinishedReported = false
         navigationCancelled = false

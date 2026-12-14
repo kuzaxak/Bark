@@ -227,6 +227,8 @@ private struct SettingsDetailPane: View {
             }
         case .appearance:
             SettingsAppearanceTab()
+        case .liveActivities:
+            SettingsLiveActivitiesTab()
         case .ai:
             SettingsAITab()
         case .privacy:

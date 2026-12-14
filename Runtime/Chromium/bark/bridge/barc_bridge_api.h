@@ -340,7 +340,10 @@ enum BarcTabFlags {
   // Without this bit the PiP fields are unavailable, not known-inactive.
   BARC_TAB_PIP_STATE_KNOWN = 4096,
   // Exact committed Pawl management document in a regular owner.
-  BARC_TAB_PAWL_MANAGEMENT = 8192
+  BARC_TAB_PAWL_MANAGEMENT = 8192,
+  // Optional capability in existing ABI. The painted bit describes the primary
+  // document and is clear while a replacement navigation is pending.
+  BARC_TAB_PRIMARY_PAINT_KNOWN = 16384, BARC_TAB_PRIMARY_PAINTED = 32768
 };
 typedef void (*BarcTabCallback)(void* context, uint64_t observation,
                                int32_t event, int32_t window, int32_t tab,

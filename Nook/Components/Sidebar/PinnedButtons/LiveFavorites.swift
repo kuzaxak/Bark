@@ -3,14 +3,11 @@
 //  LiveFavorites.swift
 //  Nook
 //
-//  What Gmail and Google Calendar favorites show, as in Arc: unread mail from Gmail's feed and
-//  the next meeting from macOS Calendar. It runs only while Settings → Appearance → Show
-//  meetings and mail on favorites is on and a regular window is on screen, keeps mail in memory
-//  only, and never asks for Calendar access by itself.
+//  Updates unread mail from Gmail while live Favorites are enabled and a regular window is visible.
+//  Calendar Favorites share their data with Live Calendar.
 //
 
 import AppKit
-import EventKit
 import NookSettings
 import NookTabsCore
 import NookWeb
@@ -19,15 +16,8 @@ import NookWeb
 @Observable
 final class LiveFavorites {
     static let shared = LiveFavorites()
-
-    enum CalendarAccess { case unknown, granted, denied }
-
-    /// Set at each refresh, so countdowns and the Join row follow the clock.
     private(set) var now = Date()
-    private(set) var calendarAccess = LiveFavorites.currentCalendarAccess()
-    private(set) var meetings: [Meeting] = []
-    /// Join rows the person closed, until their meeting ends.
-    private(set) var hiddenJoins: Set<String> = []
+
     /// Each Gmail favorite's last read of its feed, and when that read went out.
     private struct MailRead {
         let outcome: GmailFeed.Outcome
@@ -43,11 +33,6 @@ final class LiveFavorites {
     @ObservationIgnored private weak var tabs: TabsController?
     @ObservationIgnored private weak var windows: WindowRegistry?
     @ObservationIgnored private var ticker: Task<Void, Never>?
-    /// Made once, off the main thread, and kept for the app's lifetime.
-    @ObservationIgnored private var eventStore: Task<EKEventStore, Never>?
-    @ObservationIgnored private var storeObserver: NSObjectProtocol?
-    /// Bumped by every load and stop, so only the latest load lands.
-    @ObservationIgnored private var calendarGeneration = 0
     @ObservationIgnored private var mailFetches: [UUID: MailFetch] = [:]
     @ObservationIgnored private var nativeMailTail: Task<Void, Never>?
 
@@ -65,8 +50,6 @@ final class LiveFavorites {
     private static let mailSoon: TimeInterval = 15
 
     nonisolated static let declaresCalendarAccess = Bundle.main.object(forInfoDictionaryKey: "NSCalendarsFullAccessUsageDescription") != nil
-
-    private static let privacySettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!
 
     func start(tabs: TabsController, windows: WindowRegistry) {
         guard self.tabs == nil else { return }
@@ -106,11 +89,11 @@ final class LiveFavorites {
     /// shows may be out of date.
     func refresh(_ item: Item, kind: GoogleFavorite) {
         guard isEnabled else { return }
-        now = Date()
         switch kind {
         case .calendar:
-            loadMeetings()
+            LiveCalendar.shared.favoriteHovered()
         case .mail(let account):
+            now = Date()
             guard let spaceID = tabs?.spaceID(of: item.id) else { return }
             fetchMail(item.id, spaceID: spaceID, account: account, soon: true)
         }
@@ -143,21 +126,6 @@ final class LiveFavorites {
         return GmailFeed.unread(feed: feed, title: title, titleChangedAt: titleChanges[itemID])
     }
 
-    func connectCalendar() {
-        Task {
-            _ = try? await calendarStore().requestFullAccessToEvents()
-            refresh()
-        }
-    }
-
-    func openCalendarSettings() {
-        NSWorkspace.shared.open(Self.privacySettings)
-    }
-
-    func hideJoin(_ meeting: Meeting) {
-        hiddenJoins.insert(meeting.id)
-    }
-
     // MARK: - Running
 
     private var isEnabled: Bool { tabs?.settings.favoriteMeetingsAndMail == true }
@@ -188,7 +156,7 @@ final class LiveFavorites {
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     self?.refresh()
-                    // Just past the minute, so "now" and the Join row arrive with a meeting's minute.
+                    // Keep relative times in the mail preview current.
                     let seconds = 60.5 - Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 60)
                     try? await Task.sleep(for: .seconds(seconds))
                 }
@@ -196,22 +164,19 @@ final class LiveFavorites {
         } else {
             ticker?.cancel()
             ticker = nil
-            stopCalendar()
         }
     }
 
     private func refresh() {
         guard isEnabled else { return }
         now = Date()
-        var calendarShown = false
         var gmail: [(id: UUID, spaceID: UUID, account: Int)] = []
         for favorite in googleFavorites() {
             switch favorite.kind {
-            case .calendar: calendarShown = true
+            case .calendar: break
             case .mail(let account): gmail.append((favorite.id, favorite.spaceID, account))
             }
         }
-        if calendarShown { loadMeetings() } else { dropMeetings() }
         keepMail(of: Set(gmail.map(\.id)))
         for favorite in gmail {
             fetchMail(favorite.id, spaceID: favorite.spaceID, account: favorite.account, soon: false)
@@ -231,8 +196,6 @@ final class LiveFavorites {
     }
 
     private func clear() {
-        dropMeetings()
-        if !hiddenJoins.isEmpty { hiddenJoins = [] }
         keepMail(of: [])
     }
 
@@ -302,73 +265,6 @@ final class LiveFavorites {
         }
         if titleChanges.keys.contains(where: { !ids.contains($0) }) {
             titleChanges = titleChanges.filter { ids.contains($0.key) }
-        }
-    }
-
-    // MARK: - Calendar
-
-    private static func currentCalendarAccess() -> CalendarAccess {
-        switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess: return .granted
-        case .notDetermined: return .unknown
-        default: return .denied
-        }
-    }
-
-    private func loadMeetings() {
-        let access = Self.currentCalendarAccess()
-        if access != calendarAccess { calendarAccess = access }
-        guard access == .granted else { return dropMeetings() }
-        calendarGeneration += 1
-        let generation = calendarGeneration
-        Task {
-            let store = await calendarStore()
-            guard generation == calendarGeneration else { return }
-            if storeObserver == nil {
-                storeObserver = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
-                    Task { @MainActor in self?.loadMeetings() }
-                }
-            }
-            let found = await Task.detached(priority: .utility) { Self.meetings(in: store, around: Date()) }.value
-            guard generation == calendarGeneration else { return }
-            meetings = found
-            hiddenJoins.formIntersection(found.map(\.id))
-        }
-    }
-
-    private func calendarStore() async -> EKEventStore {
-        let making = eventStore ?? Task.detached(priority: .utility) { EKEventStore() }
-        eventStore = making
-        return await making.value
-    }
-
-    private func dropMeetings() {
-        stopCalendar()
-        if !meetings.isEmpty { meetings = [] }
-    }
-
-    private func stopCalendar() {
-        calendarGeneration += 1
-        if let storeObserver { NotificationCenter.default.removeObserver(storeObserver) }
-        storeObserver = nil
-    }
-
-    /// Events from the start of this hour through the timeline's six, from every event calendar.
-    /// EventKit reads synchronously; callers run this off the main thread.
-    nonisolated private static func meetings(in store: EKEventStore, around now: Date) -> [Meeting] {
-        let start = Calendar.current.dateInterval(of: .hour, for: now)?.start ?? now
-        let predicate = store.predicateForEvents(withStart: start, end: start.addingTimeInterval(6 * 3600), calendars: nil)
-        return store.events(matching: predicate).compactMap { event in
-            guard event.status != .canceled,
-                  event.attendees?.first(where: \.isCurrentUser)?.participantStatus != .declined,
-                  let begins = event.startDate, let ends = event.endDate else { return nil }
-            return Meeting(
-                id: "\(event.calendarItemIdentifier)@\(begins.timeIntervalSince1970)",
-                title: event.title ?? "",
-                start: begins,
-                end: ends,
-                isAllDay: event.isAllDay,
-                conferenceURL: ConferenceLink.find(url: event.url, location: event.location, notes: event.notes))
         }
     }
 }

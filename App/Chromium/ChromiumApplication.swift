@@ -563,6 +563,8 @@ final class ChromiumApplication: ChromiumStartupBridge {
                                             manager?.spaceSyncManager.flush()
                                         }, flushBoosts: { [settings = storage.settings] in settings.flushBoosts() },
                                         saveContext: { [weak manager] in try manager?.modelContext.save() })
+            LiveActivities.shared.configure(tabs: manager.tabs, windows: registry, host: pageHost,
+                verificationRoot: configuration.isVerification ? configuration.root : nil)
             guard DevMCPServer.shared.setConfiguration(storage.devMCP) else { completion(nil); return }
             DevMCPServer.shared.configure(browserManager: manager, enabled: false)
             observeDevMCPSettings()
@@ -605,7 +607,10 @@ final class ChromiumApplication: ChromiumStartupBridge {
                 }, coveredByPeek: { [weak manager] source, window in
                     manager?.peekManager.coversNativeSource(source, in: window) == true
                 },
-                didPresent: { [weak manager] in manager?.nativeStartupWindowPresented($0) })
+                didPresent: { [weak manager] in
+                    manager?.nativeStartupWindowPresented($0)
+                    LiveActivities.shared.windowPresented()
+                })
             self.admission = admission
             manager.peekManager.nativeAdmission = admission
             manager.tabs.onProfileWindowsNeedReload = { [weak self, weak admission] ids in
@@ -762,6 +767,7 @@ final class ChromiumApplication: ChromiumStartupBridge {
               let row = bridge.windowState(window), row.flags & BARC_DISCOVERY_OWNER_ENDING.rawValue == 0 else { return }
         admission?.reflectInitialActivation(row)
         didPresentInitialWindow = true
+        LiveActivities.shared.startupCompleted()
         if let manager = browserManager {
             cloudShareInbox.ready(when: { [weak self, weak manager] in
                 guard self?.canPresentCloudShare == true, let sync = manager?.spaceSyncManager else { return .waiting }

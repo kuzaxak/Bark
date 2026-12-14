@@ -859,6 +859,7 @@ final class ChromiumNativePageHost: NativeSpaceSwitchHost, NativePageRestoreHost
               current(), presenter.ownsSidebar(target),
               presenter.root.showsPage(tab: page.nativeTabID, of: target) else { return false }
         mount.attachedClient = target
+        LiveActivities.shared.surfaceChanged()
         return true
     }
 
@@ -1003,6 +1004,7 @@ final class ChromiumNativePageHost: NativeSpaceSwitchHost, NativePageRestoreHost
                     }
                     mount.hasSettledEmptySelection = true
                     mount.presenter.setPageHidden(true, client: result.client)
+                    LiveActivities.shared.surfaceChanged()
                     selection = .empty(profileID: identity)
                 } else {
                     guard let selected = self.pages.values.first(where: {

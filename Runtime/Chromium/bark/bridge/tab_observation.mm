@@ -1906,6 +1906,11 @@ class TabObservation : public content::WebContentsObserver,
       auto& controller = web_contents()->GetController();
       if (web_contents()->IsLoading())
         flags |= BARC_TAB_LOADING;
+      flags |= BARC_TAB_PRIMARY_PAINT_KNOWN;
+      if (event != BARC_TAB_STARTED && !controller.GetPendingEntry() &&
+          web_contents()->CompletedFirstVisuallyNonEmptyPaint()) {
+        flags |= BARC_TAB_PRIMARY_PAINTED;
+      }
       if (web_contents()->IsAudioMuted())
         flags |= BARC_TAB_MUTED;
       if (web_contents()->IsCurrentlyAudible())

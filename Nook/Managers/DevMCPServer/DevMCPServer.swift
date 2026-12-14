@@ -10,6 +10,7 @@
 
 import AppKit
 import BarcChromium
+import CoreFoundation
 import Darwin
 import Foundation
 import NookSettings
@@ -324,6 +325,14 @@ final class DevMCPServer {
             result = ["tools": Self.toolList]
         case "tools/call":
             let name = params["name"] as? String ?? ""
+            if Self.liveCalendarTools.contains(name) {
+                if let arguments = params["arguments"], !(arguments is [String: Any]) {
+                    result = text("arguments must be an object", error: true)
+                } else {
+                    result = await callTool(name, params["arguments"] as? [String: Any] ?? [:])
+                }
+                break
+            }
             let args = params["arguments"] as? [String: Any] ?? [:]
             // Counted here, not in callTool, so a call the deadline abandons stops the pulse.
             let callManager = browserManager
@@ -406,9 +415,28 @@ final class DevMCPServer {
         try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": message]])
     }
 
+    private static let liveCalendarTools: Set<String> = ["get_live_calendar_settings", "set_live_calendar_settings"]
+
+    private func text(_ s: String, error: Bool = false) -> [String: Any] {
+        ["content": [["type": "text", "text": s]], "isError": error]
+    }
+
     // MARK: - Tools
 
     private static let devTools: [AIToolDefinition] = [
+        AIToolDefinition(
+            name: "get_live_calendar_settings",
+            description: "Get Live Calendar visibility, lead time and connection status.",
+            parameters: ["type": "object", "properties": [:], "additionalProperties": false]
+        ),
+        AIToolDefinition(
+            name: "set_live_calendar_settings",
+            description: "Set Live Calendar visibility or lead time.",
+            parameters: ["type": "object", "properties": [
+                "enabled": ["type": "boolean"],
+                "leadMinutes": ["type": "integer", "enum": [2, 5, 10]]
+            ], "minProperties": 1, "additionalProperties": false]
+        ),
         AIToolDefinition(
             name: "evaluate",
             description: "Run JavaScript as an async function body in the selected tab and return the JSON of its return value. Use `return` and `await` freely. world: 'page' (default) or 'isolated'. saveTo: a path relative to the configured DevMCP file root; the result is written there instead of returned (a string as is, anything else as JSON), and append: true adds it to the end of the file.",
@@ -547,10 +575,6 @@ final class DevMCPServer {
         return registry.activeWindow ?? registry.windows.values.first
     }
 
-    private func text(_ s: String, error: Bool = false) -> [String: Any] {
-        ["content": [["type": "text", "text": s]], "isError": error]
-    }
-
     private func json(_ value: Any) -> String {
         guard JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) else {
@@ -563,6 +587,39 @@ final class DevMCPServer {
     private static func wholeNumber(_ number: NSNumber) -> Int? {
         let value = number.doubleValue
         return value == value.rounded() && abs(value) < 1e9 ? Int(value) : nil
+    }
+
+    private func liveCalendarTool(_ name: String, _ args: [String: Any]) -> [String: Any] {
+        guard let settings = browserManager?.tabs.settings else {
+            return text("Live Calendar settings are unavailable", error: true)
+        }
+        var config = settings.liveCalendar
+        if name == "set_live_calendar_settings" {
+            guard !args.isEmpty, Set(args.keys).isSubset(of: ["enabled", "leadMinutes"]) else {
+                return text("Provide enabled, leadMinutes, or both", error: true)
+            }
+            if let value = args["enabled"] {
+                guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                    return text("enabled must be a boolean", error: true)
+                }
+                config.enabled = number.boolValue
+            }
+            if let value = args["leadMinutes"] {
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      let minutes = Self.wholeNumber(number), let lead = LiveCalendarSettings.Lead(rawValue: minutes) else {
+                    return text("leadMinutes must be 2, 5, or 10", error: true)
+                }
+                config.lead = lead
+            }
+            if config != settings.liveCalendar { settings.liveCalendar = config }
+        } else if !args.isEmpty {
+            return text("This tool takes no arguments", error: true)
+        }
+        return text(json([
+            "enabled": config.enabled,
+            "leadMinutes": config.lead.rawValue,
+            "connectionStatus": LiveCalendar.shared.connectionStatus
+        ]))
     }
 
     /// These operations inspect the existing model policy, not native request installation.
@@ -882,6 +939,7 @@ final class DevMCPServer {
         // every agent writes) is a syntax error. Here it is another name for
         // `evaluate`, which runs the code as an async function body.
         let name = rawName == "executeJavaScript" ? "evaluate" : rawName
+        if Self.liveCalendarTools.contains(name) { return liveCalendarTool(name, args) }
         // Everything but pick and selection works in the Agent space, whatever the window shows,
         // through a regular window: a private one holds no Agent space. No window is ever opened.
         let forPerson = Self.humanTools.contains(name)

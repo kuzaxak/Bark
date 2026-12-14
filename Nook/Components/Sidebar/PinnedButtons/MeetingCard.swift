@@ -18,20 +18,20 @@ struct MeetingCard: View {
     /// Opens a page in the favorite's tab.
     let open: (URL) -> Void
 
-    private let live = LiveFavorites.shared
+    private let live = LiveCalendar.shared
     private let hour = NookDesign.Size.timelineHour
     private let lane = NookDesign.Size.favoriteCard - NookDesign.Size.timelineLabel - NookDesign.Spacing.md * 2
 
     var body: some View {
-        switch live.calendarAccess {
+        switch live.access {
         case .granted:
-            timeline(MeetingTimeline(meetings: live.meetings, now: live.now))
+            timeline(MeetingTimeline(meetings: live.favoriteMeetings, now: live.favoriteNow))
         case .unknown:
             prompt("\(ProductDisplayName.current) can show your next meetings from macOS Calendar.",
-                   button: "Connect Calendar", action: live.connectCalendar)
+                   button: "Connect Calendar", action: { live.connect(enable: false) })
         case .denied:
             prompt("To see your meetings here, allow \(ProductDisplayName.current) in System Settings → Privacy & Security → Calendars.",
-                   button: "Open System Settings", action: live.openCalendarSettings)
+                   button: "Open System Settings", action: live.openPrivacySettings)
         }
     }
 

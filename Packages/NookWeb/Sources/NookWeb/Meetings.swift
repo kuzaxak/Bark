@@ -20,52 +20,184 @@ public struct Meeting: Identifiable, Equatable, Sendable {
     public let isAllDay: Bool
     public let conferenceURL: URL?
 
-    public init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false, conferenceURL: URL? = nil) {
+    public let alternateConferenceURLs: [URL]
+    public let location: String?
+    public let guests: [Guest]
+    public let originalURL: URL?
+    public let attachments: [Attachment]
+    public let occurrence: Occurrence?
+    public let response: Response?
+
+    public struct Occurrence: Equatable, Sendable {
+        public enum Source: Equatable, Sendable { case macOS, google }
+
+        public let calendarID: String
+        public let uid: String?
+        public let originalStart: Date?
+        public let source: Source
+
+        public init(calendarID: String, uid: String?, originalStart: Date?, source: Source = .macOS) {
+            self.calendarID = calendarID
+            self.uid = uid
+            self.originalStart = originalStart
+            self.source = source
+        }
+    }
+
+    public enum Response: String, Sendable {
+        case accepted, declined, tentative, needsAction
+    }
+
+    public struct Guest: Equatable, Sendable {
+        public let name: String
+        public let response: Response?
+        public init(name: String, response: Response?) { self.name = name; self.response = response }
+    }
+
+    public struct Attachment: Equatable, Sendable {
+        public let title: String
+        public let url: URL
+        public init(title: String, url: URL) { self.title = title; self.url = url }
+    }
+
+    public init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false,
+                conferenceURL: URL? = nil, alternateConferenceURLs: [URL] = [],
+                location: String? = nil, guests: [Guest] = [], originalURL: URL? = nil,
+                attachments: [Attachment] = [], occurrence: Occurrence? = nil, response: Response? = nil) {
         self.id = id
         self.title = title
         self.start = start
         self.end = end
         self.isAllDay = isAllDay
         self.conferenceURL = conferenceURL
+        self.alternateConferenceURLs = alternateConferenceURLs
+        self.location = location
+        self.guests = guests
+        self.originalURL = originalURL
+        self.attachments = attachments
+        self.occurrence = occurrence
+        self.response = response
     }
 }
 
-/// The video call link in an event: Google Meet, Zoom, Microsoft Teams or Webex.
+/// Recognizes meeting URLs from structured video links and calendar text.
 public enum ConferenceLink {
-    /// The first call link in `url`, then `location`, then `notes`.
     public static func find(url: URL?, location: String?, notes: String?) -> URL? {
-        [url?.absoluteString, location, notes].lazy.compactMap { $0 }.compactMap(first(in:)).first
+        links(url: url, location: location, notes: notes).first
+    }
+
+    public static func links(video: [URL] = [], url: URL?, location: String?, notes: String?) -> [URL] {
+        let candidates = video + (url.map { [$0] } ?? []) + [location, notes].compactMap { $0 }.flatMap(extract)
+        var seen = Set<URL>()
+        return candidates.filter { isCall($0) && seen.insert($0).inserted }
     }
 
     private static let token = try! NSRegularExpression(
-        pattern: #"(?:https?://)?(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}/[^\s<>"]*"#, options: .caseInsensitive)
+        pattern: #"\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')|((?<![A-Za-z0-9._:/@-])(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?::[0-9]+)?/[^\s<>"']+)"#,
+        options: .caseInsensitive)
+    private static let entity = try! NSRegularExpression(pattern: #"&(?:#[xX][0-9A-Fa-f]+|#[0-9]+|amp|quot|apos|lt|gt|nbsp);"#)
     private static let trailing = CharacterSet(charactersIn: ".,;:!?)]}'\"*")
 
-    private static func first(in text: String) -> URL? {
-        let ns = text as NSString
-        for match in token.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            var candidate = ns.substring(with: match.range)
-            while let last = candidate.unicodeScalars.last, trailing.contains(last) { candidate.removeLast() }
-            if !candidate.lowercased().hasPrefix("http") { candidate = "https://" + candidate }
-            if let url = URL(string: candidate), isCall(url) { return url }
+    private static func decodeEntities(_ text: String) -> String {
+        var decoded = text
+        for match in entity.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let range = Range(match.range, in: decoded) else { continue }
+            let raw = decoded[range].dropFirst().dropLast()
+            let named = ["amp": "&", "quot": "\"", "apos": "'", "lt": "<", "gt": ">", "nbsp": " "]
+            if let replacement = named[String(raw)] {
+                decoded.replaceSubrange(range, with: replacement)
+            } else if raw.hasPrefix("#") {
+                let digits = raw.dropFirst()
+                let hexadecimal = digits.first?.lowercased() == "x"
+                if let number = UInt32(hexadecimal ? digits.dropFirst() : digits, radix: hexadecimal ? 16 : 10),
+                   let scalar = Unicode.Scalar(number) {
+                    decoded.replaceSubrange(range, with: String(scalar))
+                }
+            }
         }
-        return nil
+        return decoded
     }
 
-    private static func isCall(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        let path = url.path
-        func on(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
-        switch true {
-        case host == "meet.google.com": return path.count > 1
-        case on("zoom.us"): return path.hasPrefix("/j/") || path.hasPrefix("/my/")
-        case host == "teams.microsoft.com": return path.hasPrefix("/l/meetup-join/") || path.hasPrefix("/meet/")
-        case host == "teams.live.com": return path.hasPrefix("/meet/")
-        case on("webex.com"):
-            let parts = path.split(separator: "/")
-            return path.hasPrefix("/meet/") || path.hasPrefix("/join/") || (parts.count == 2 && parts[1] == "j.php")
-        default: return false
+    private static func extract(_ text: String) -> [URL] {
+        let ns = text as NSString
+        return token.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            let quoted = [match.range(at: 1), match.range(at: 2)].first { $0.location != NSNotFound }
+            if let quoted { return URL(string: decodeEntities(ns.substring(with: quoted))) }
+            var candidate = decodeEntities(ns.substring(with: match.range(at: 3)))
+            while let last = candidate.unicodeScalars.last, trailing.contains(last) { candidate.removeLast() }
+            if !candidate.contains("://") { candidate = "https://" + candidate }
+            return URL(string: candidate)
         }
+    }
+
+    /// The meeting code is stable across account and other URL parameters.
+    static func googleMeetCode(_ url: URL) -> Substring? {
+        guard url.host?.lowercased() == "meet.google.com", isCall(url) else { return nil }
+        return url.path.split(separator: "/").first
+    }
+
+    public static func isCall(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let host = url.host?.lowercased() else { return false }
+        let parts = url.path.split(separator: "/")
+        func on(_ domain: String) -> Bool { host == domain || host.hasSuffix("." + domain) }
+        func route(_ component: String) -> Bool { parts.count == 2 && parts[0] == component }
+        switch true {
+        case host == "meet.google.com":
+            return parts.count == 1 && parts[0].range(of: #"^[a-z]{3}-[a-z]{4}-[a-z]{3}$"#, options: .regularExpression) != nil
+        case on("zoom.us"):
+            return route("my") || (route("j") && parts[1].allSatisfy(\.isNumber))
+        case host == "teams.microsoft.com":
+            return route("meet") || (parts.count >= 3 && parts[0] == "l" && parts[1] == "meetup-join")
+        case host == "teams.live.com":
+            return route("meet")
+        case on("webex.com"):
+            return route("meet") || route("join") || (parts.count == 2 && parts[1] == "j.php" && url.query?.isEmpty == false)
+        case host == "global.gotomeeting.com":
+            return route("join") && parts[1].allSatisfy(\.isNumber)
+        case host == "whereby.com":
+            return parts.count == 1 && parts[0].range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil
+                && !["download", "downloads", "login", "signin", "signup", "pricing", "about", "help", "blog", "product"].contains(parts[0].lowercased())
+        default:
+            return false
+        }
+    }
+}
+
+public struct LiveMeetingSchedule: Equatable, Sendable {
+    public struct Row: Identifiable, Equatable, Sendable {
+        public let meeting: Meeting
+        public let minutesToStart: Int?
+        public var id: String { meeting.id }
+    }
+
+    public let rows: [Row]
+    public let nextTransition: Date?
+
+    public init(meetings: [Meeting], at now: Date, leadMinutes: Int, hidden: Set<String>) {
+        var rows: [Row] = []
+        var next: Date?
+        func schedule(_ date: Date) {
+            if date > now, next.map({ date < $0 }) ?? true { next = date }
+        }
+        for meeting in meetings where !meeting.isAllDay && meeting.start < meeting.end && meeting.end > now &&
+            !hidden.contains(meeting.id) &&
+            (meeting.conferenceURL != nil || meeting.location?.isEmpty == false || !meeting.guests.isEmpty) {
+            let appearance = meeting.start - Double(leadMinutes * 60)
+            if appearance > now {
+                schedule(appearance)
+                continue
+            }
+            let seconds = meeting.start.timeIntervalSince(now)
+            let minutes = seconds > 0 ? Int(ceil(seconds / 60)) : nil
+            rows.append(Row(meeting: meeting, minutesToStart: minutes))
+            schedule(meeting.end)
+            if let minutes { schedule(meeting.start - Double((minutes - 1) * 60)) }
+        }
+        self.rows = rows.sorted {
+            $0.meeting.start == $1.meeting.start ? $0.id < $1.id : $0.meeting.start < $1.meeting.start
+        }
+        self.nextTransition = next
     }
 }
 

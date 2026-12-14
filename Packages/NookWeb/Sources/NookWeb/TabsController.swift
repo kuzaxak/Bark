@@ -504,6 +504,47 @@ public final class TabsController {
         }
     }
 
+    /// Finds an open Google Meet tab in this window's profile. The live URL takes precedence
+    /// over a saved page, and a bookmark without an open page does not count as a tab.
+    public func googleMeetTab(for link: URL, in window: BrowserWindowState) -> UUID? {
+        guard !window.isIncognito, let code = ConferenceLink.googleMeetCode(link),
+              let spaceID = window.spaceID, let store = tree.dataStoreID(for: spaceID) else { return nil }
+
+        func matches(_ itemID: UUID, url: URL) -> Bool {
+            guard ConferenceLink.googleMeetCode(url) == code, tree.item(itemID) != nil,
+                  let space = tree.spaceID(of: itemID),
+                  tree.space(space)?.isAgent == false else { return false }
+            return tree.dataStoreID(for: space) == store
+        }
+
+        if let selected = window.selectedItemID, let page = liveSessions[selected],
+           matches(selected, url: page.url) { return selected }
+        if let page = liveSessions.values.first(where: { matches($0.itemID, url: $0.url) }) {
+            return page.itemID
+        }
+        // A newly opened background tab or a restored tab may not have a session yet.
+        return tree.items.values.first { item in
+            let saved = device.openPages[item.id]
+            guard item.deletedAt == nil, !item.isFolder, liveSessions[item.id] == nil,
+                  let url = saved?.url ?? item.url, matches(item.id, url: url) else { return false }
+            return saved != nil || !tree.keepsItemOnClose(item.id)
+        }?.id
+    }
+
+    @discardableResult
+    public func openConference(_ url: URL, in window: BrowserWindowState) -> UUID? {
+        guard ConferenceLink.isCall(url) else { return nil }
+        guard let itemID = googleMeetTab(for: url, in: window) else {
+            return open(url: url, in: window, placement: .newTab)
+        }
+        let destination = pageOwnerWindow(of: itemID)
+            ?? pageOwners[itemID].flatMap { windowRegistry.windows[$0] }
+            ?? window
+        select(itemID, in: destination)
+        if destination !== window { destination.bringToFront() }
+        return itemID
+    }
+
     // MARK: - Sessions
 
     public func session(for itemID: UUID) -> PageSession? {

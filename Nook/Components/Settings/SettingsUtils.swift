@@ -11,6 +11,7 @@ import SwiftUI
 enum SettingsTabs: String, Hashable, CaseIterable {
     case general
     case appearance
+    case liveActivities
     case ai
     case privacy
     case adBlocker
@@ -25,6 +26,7 @@ enum SettingsTabs: String, Hashable, CaseIterable {
         switch self {
         case .general: return "General"
         case .appearance: return "Appearance"
+        case .liveActivities: return "Live Activities"
         case .ai: return "AI"
         case .privacy: return "Privacy"
         case .adBlocker: return "Ad Blocker"
@@ -41,6 +43,7 @@ enum SettingsTabs: String, Hashable, CaseIterable {
         switch self {
         case .general: return "gearshape"
         case .appearance: return "paintbrush"
+        case .liveActivities: return "calendar"
         case .ai: return "sparkles"
         case .privacy: return "lock.shield"
         case .adBlocker: return "shield.lefthalf.filled"
@@ -58,6 +61,7 @@ enum SettingsTabs: String, Hashable, CaseIterable {
         switch self {
         case .general: return ["startup", "search engine", "tabs", "quit", "update", "archive", "ungrouped", "new tabs", "nest", "link tabs", "url shortcuts", "kagi", "session link", "site search"]
         case .appearance: return ["theme", "dark", "light", "sidebar"]
+        case .liveActivities: return ["calendar", "meeting", "reminder", "event"]
         case .ai: return ["gemini", "openrouter", "openai", "anthropic", "claude", "ollama", "mcp", "translation", "translate"]
         case .privacy: return ["cookies", "cache", "tracking", "website data", "history", "half-life", "pawl", "vault", "passwords", "passkeys", "autofill"]
         case .adBlocker: return ["ads", "filters", "blocking", "allowlist", "whitelist"]
@@ -81,6 +85,7 @@ enum SettingsTabs: String, Hashable, CaseIterable {
         switch self {
         case .general: return .gray
         case .appearance: return .pink
+        case .liveActivities: return .red
         case .ai: return .purple
         case .privacy: return .blue
         case .adBlocker: return .green
@@ -96,7 +101,7 @@ enum SettingsTabs: String, Hashable, CaseIterable {
     /// Sidebar groups, separated by visual spacing. A titled group gets a section header.
     static var sidebarGroups: [(title: String?, tabs: [SettingsTabs])] {
         [
-            (nil, [.general, .appearance]),
+            (nil, [.general, .appearance, .liveActivities]),
             (nil, [.ai]),
             (nil, [.privacy, .adBlocker, .airTrafficControl]),
             (nil, [.spaces, .profiles, .shortcuts, .developer]),

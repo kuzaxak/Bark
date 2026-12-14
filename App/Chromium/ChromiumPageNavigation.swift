@@ -70,6 +70,13 @@ final class ChromiumPageNavigation: PageNavigation {
     private var pendingPeekRequest: Int32 = 0
     private var peekEnabled = false
     private var invalidated = false
+    private(set) var liveActivitiesDocument = 0
+    private(set) var liveActivitiesHasPendingCommit = false
+    private(set) var liveActivitiesNativePaint: Bool?
+    // Correspond to BARC_TAB_PRIMARY_PAINT_* in the source bridge. The
+    // distributed SDK also supports loading older engines with neither flag.
+    private static let primaryPaintKnown: UInt32 = 1 << 14
+    private static let primaryPainted: UInt32 = 1 << 15
     private(set) var isClosed = false
     private(set) var nativeCloseOutcome: PageCloseOutcome?
     var nativeWindowID: Int32 { window }
@@ -972,6 +979,13 @@ final class ChromiumPageNavigation: PageNavigation {
             return
         }
         if Int32(event.rawValue) == Int32(BARK_TAB_EVENT_FIRST_VISUALLY_NON_EMPTY_PAINT) {
+            // Bark 2.1.1 already reports the paint event for the live document.
+            let painted = flags & Self.primaryPaintKnown != 0 ? flags & Self.primaryPainted != 0
+                : !liveActivitiesHasPendingCommit
+            if painted && liveActivitiesNativePaint != true {
+                liveActivitiesNativePaint = true
+                if !isPrivateSession { LiveActivities.shared.surfaceChanged() }
+            }
             onEvent?(.firstVisuallyNonEmptyPaint)
             return
         }
@@ -994,7 +1008,27 @@ final class ChromiumPageNavigation: PageNavigation {
             if outcome == .closed { Task { @MainActor in deliver() } } else { deliver() }
             return
         }
+        let wasPendingCommit = liveActivitiesHasPendingCommit
+        let previousPaint = liveActivitiesNativePaint
+        if event == BARC_TAB_STARTED {
+            liveActivitiesHasPendingCommit = true
+        } else if (event == BARC_TAB_COMMITTED && !sameDocument) || event == BARC_TAB_FINISHED ||
+                    (event == BARC_TAB_FAILED && flags & BARC_TAB_ABORTED.rawValue == 0) {
+            liveActivitiesHasPendingCommit = false
+        } else if event == BARC_TAB_INITIAL {
+            liveActivitiesHasPendingCommit = flags & Self.primaryPaintKnown == 0 &&
+                flags & BARC_TAB_LOADING.rawValue != 0
+        } else if event == BARC_TAB_STATE && flags & BARC_TAB_LOADING.rawValue == 0 {
+            liveActivitiesHasPendingCommit = false
+        }
+        if flags & Self.primaryPaintKnown != 0 {
+            liveActivitiesNativePaint = flags & Self.primaryPainted != 0
+        } else if event == BARC_TAB_INITIAL || event == BARC_TAB_STARTED ||
+                    (event == BARC_TAB_COMMITTED && !sameDocument) {
+            liveActivitiesNativePaint = nil
+        }
         if event == BARC_TAB_STARTED || (event == BARC_TAB_COMMITTED && !sameDocument) {
+            liveActivitiesDocument &+= 1
             cancelElementPicker()
             if event == BARC_TAB_STARTED { cancelScript(); cancelFileDownloads() }
             pendingPeekRequest = 0
@@ -1007,6 +1041,10 @@ final class ChromiumPageNavigation: PageNavigation {
             media?.isAudible = audible
         }
         let loading = flags & BARC_TAB_LOADING.rawValue != 0
+        if !isPrivateSession && (wasPendingCommit != liveActivitiesHasPendingCommit ||
+            previousPaint != liveActivitiesNativePaint || loading != state.isLoading) {
+            LiveActivities.shared.surfaceChanged()
+        }
         if event == BARC_TAB_COMMITTED || ((event == BARC_TAB_INITIAL || event == BARC_TAB_FINISHED) && !loading) {
             faviconDocumentURL = url
         } else if event == BARC_TAB_FAILED && !provisional {

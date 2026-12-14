@@ -494,7 +494,7 @@ private struct ResizableSpaceFavorites: View {
     var body: some View {
         VStack(spacing: NookDesign.Spacing.sectionGap) {
             PinnedGrid(width: windowState.sidebarContentWidth, spaceID: spaceID)
-            JoinMeetingRow(spaceID: spaceID)
+            LiveActivitiesSidebar(spaceID: spaceID)
         }
     }
 }

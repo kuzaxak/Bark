@@ -11,6 +11,24 @@ import Foundation
 import Observation
 
 
+public struct LiveCalendarSettings: Codable, Equatable, Sendable {
+    public enum Lead: Int, CaseIterable, Codable, Sendable {
+        case two = 2, five = 5, ten = 10
+    }
+
+    public var enabled = false
+    public var lead: Lead = .five
+    /// nil is an unconfigured source, or all calendars for an existing migrated connection.
+    /// An empty array is an explicit choice of no calendars.
+    public var macOSCalendarIDs: [String]?
+    public var macOSConnected = false
+    public var googleSubject: String? = nil
+    public var googleCalendarIDs: [String]? = nil
+    public var googleCalendarMatches: [String: String]? = nil
+
+    public init() {}
+}
+
 @MainActor
 @Observable
 public final class NookSettingsService {
@@ -46,6 +64,7 @@ public final class NookSettingsService {
     private let webSearchContextSizeKey = "settings.webSearchContextSize"
     private let showLinkStatusBarKey = "settings.showLinkStatusBar"
     private let favoritePreviewsKey = "settings.favoritePreviews"
+    private let groupLiveCalendarEventsKey = "settings.groupLiveCalendarEvents"
     private let favoriteMeetingsAndMailKey = "settings.favoriteMeetingsAndMail"
     private let themeTranslucencyKey = "settings.themeTranslucency"
     private let searchPageTextInHistoryKey = "settings.searchPageTextInHistory"
@@ -430,6 +449,46 @@ public final class NookSettingsService {
         }
     }
 
+    /// Wrap visible Live Calendar rows in a titled sidebar group.
+    public var groupLiveCalendarEvents: Bool {
+        didSet {
+            userDefaults.set(groupLiveCalendarEvents, forKey: groupLiveCalendarEventsKey)
+        }
+    }
+
+    public static let liveCalendarDidChange = Notification.Name("NookLiveCalendarDidChange")
+    private let liveCalendarKey = "settings.liveCalendar"
+    public private(set) var hasLiveCalendarSettings: Bool
+    public var liveCalendar: LiveCalendarSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(liveCalendar) {
+                userDefaults.set(data, forKey: liveCalendarKey)
+                hasLiveCalendarSettings = true
+            }
+            if oldValue != liveCalendar {
+                NotificationCenter.default.post(name: Self.liveCalendarDidChange, object: self)
+            }
+        }
+    }
+
+    public var suppressedCalendarCopies: [String: TimeInterval] {
+        get { userDefaults.dictionary(forKey: "settings.suppressedCalendarCopies") as? [String: TimeInterval] ?? [:] }
+        set { userDefaults.set(newValue, forKey: "settings.suppressedCalendarCopies") }
+    }
+
+    public var hiddenLiveMeetings: [String: TimeInterval] {
+        get { userDefaults.dictionary(forKey: "settings.hiddenLiveMeetings") as? [String: TimeInterval] ?? [:] }
+        set { userDefaults.set(newValue, forKey: "settings.hiddenLiveMeetings") }
+    }
+
+    public func migrateLiveCalendar(macOSAuthorized: Bool) {
+        guard !hasLiveCalendarSettings else { return }
+        var migrated = LiveCalendarSettings()
+        migrated.macOSConnected = macOSAuthorized
+        migrated.enabled = macOSAuthorized && favoriteMeetingsAndMail
+        liveCalendar = migrated
+    }
+
     /// Keep visited pages' text so the command palette can find them by their words.
     public var searchPageTextInHistory: Bool {
         didSet {
@@ -728,6 +787,7 @@ public final class NookSettingsService {
             webSearchContextSizeKey: "medium",
             showLinkStatusBarKey: true,
             favoritePreviewsKey: true,
+            groupLiveCalendarEventsKey: false,
             favoriteMeetingsAndMailKey: true,
             themeTranslucencyKey: false,
             searchPageTextInHistoryKey: true,
@@ -856,7 +916,12 @@ public final class NookSettingsService {
         self.webSearchContextSize = userDefaults.string(forKey: webSearchContextSizeKey) ?? "medium"
         self.showLinkStatusBar = userDefaults.bool(forKey: showLinkStatusBarKey)
         self.favoritePreviews = userDefaults.bool(forKey: favoritePreviewsKey)
+        self.groupLiveCalendarEvents = userDefaults.bool(forKey: groupLiveCalendarEventsKey)
         self.favoriteMeetingsAndMail = userDefaults.bool(forKey: favoriteMeetingsAndMailKey)
+        let calendarData = userDefaults.data(forKey: liveCalendarKey)
+        self.hasLiveCalendarSettings = calendarData != nil
+        self.liveCalendar = calendarData.flatMap { try? JSONDecoder().decode(LiveCalendarSettings.self, from: $0) }
+            ?? LiveCalendarSettings()
         self.themeTranslucency = userDefaults.bool(forKey: themeTranslucencyKey)
         self.searchPageTextInHistory = userDefaults.bool(forKey: searchPageTextInHistoryKey)
         self.hideWebContentBorder = userDefaults.bool(forKey: hideWebContentBorderKey)

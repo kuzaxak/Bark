@@ -4139,6 +4139,34 @@ IN_PROC_BROWSER_TEST_F(BarcSharedNativeWindowBrowserTest,
 }
 
 
+IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest, PrimaryPaintSnapshotFollowsDocument) {
+  net::test_server::ControllableHttpResponse slow(embedded_test_server(), "/paint-ready");
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const auto window = browser()->GetSessionID().id();
+  const auto tab = barc_window_tab_at(window, 0);
+  auto* contents = browser()->tab_strip_model()->GetWebContentsAt(0);
+  ASSERT_EQ(1, barc_tab_navigate(window, tab, embedded_test_server()->GetURL("/title1.html").spec().c_str()));
+  ASSERT_TRUE(base::test::RunUntil([&] { return contents->CompletedFirstVisuallyNonEmptyPaint(); }));
+  NavigationEvents observed;
+  const auto token = barc_tab_observe(window, tab, NavigationEvents::Receive, &observed);
+  ASSERT_NE(0u, token);
+  ASSERT_EQ(BARC_TAB_INITIAL, observed.events.back().kind);
+  EXPECT_TRUE(observed.events.back().flags & BARC_TAB_PRIMARY_PAINT_KNOWN);
+  EXPECT_TRUE(observed.events.back().flags & BARC_TAB_PRIMARY_PAINTED);
+
+  ASSERT_EQ(1, barc_tab_navigate(window, tab, embedded_test_server()->GetURL("/paint-ready").spec().c_str()));
+  slow.WaitForRequest();
+  EXPECT_FALSE(observed.events.back().flags & BARC_TAB_PRIMARY_PAINTED);
+  slow.Send("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>Painted before loading completes</p>");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !observed.events.empty() &&
+           (observed.events.back().flags & BARC_TAB_PRIMARY_PAINTED) &&
+           (observed.events.back().flags & BARC_TAB_LOADING);
+  }));
+  slow.Done();
+  ASSERT_TRUE(content::WaitForLoadStop(contents));
+}
+
 IN_PROC_BROWSER_TEST_F(BarcBridgeBrowserTest, NavigationCommandsAndEvents) {
   net::test_server::ControllableHttpResponse slow(embedded_test_server(), "/slow");
   ASSERT_TRUE(embedded_test_server()->Start());

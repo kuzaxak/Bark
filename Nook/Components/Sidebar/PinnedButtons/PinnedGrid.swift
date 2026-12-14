@@ -179,7 +179,7 @@ private struct PinnedTile: View {
     /// A Calendar favorite's "now" or "in 5m".
     private func meetingBadge(_ live: GoogleFavorite?) -> String? {
         guard case .calendar? = live else { return nil }
-        return Meetings.badge(LiveFavorites.shared.meetings, at: LiveFavorites.shared.now)?.text
+        return Meetings.badge(LiveCalendar.shared.favoriteMeetings, at: LiveCalendar.shared.favoriteNow)?.text
     }
 
     /// A Gmail favorite with unread mail, by its feed or else its loaded tab's title.
